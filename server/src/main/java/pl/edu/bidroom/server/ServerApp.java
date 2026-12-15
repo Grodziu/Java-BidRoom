@@ -35,12 +35,17 @@ public final class ServerApp implements AutoCloseable {
             auth=new AuthService(db,clock);auth.bootstrap(config.adminLogin(),config.adminPassword());
             CommandService commands=new CommandService(clock,config.hmacSecret());
             auctions=new AuctionService(db,auth,commands,clock,config.maxAuctions(),tasks);auctions.onFailure(this::unavailable);
-            logs=new LogService(db,config.dataDir(),tasks);tasks.onEvent(logs::record);reports=new ReportService(db,auctions.repository(),config.dataDir(),clock,logs,tasks);photos=new PhotoService(db,auth,auctions,commands,clock);
+            logs=new LogService(db,config.dataDir(),tasks,clock);tasks.onEvent(logs::record);reports=new ReportService(db,auctions.repository(),config.dataDir(),clock,logs,tasks);photos=new PhotoService(db,auth,auctions,commands,clock);
             auctions.onSnapshot(this::broadcast);
-            auth.onRevoke(id->{ reports.clear(id);photos.clear(id);for(ClientSessionHandler client:clients)if(id.equals(client.userId)) { client.send(Wire.event("SESSION_REVOKED",clock.instant(),Map.of()));client.close(); } });
+            auctions.onOutbid(this::notifyOutbid);
+            auth.onRevoke(id->{ reports.clear(id);photos.clear(id);for(ClientSessionHandler client:clients)if(id.equals(client.userId)) { var subs=List.copyOf(client.subscriptions);client.send(Wire.event("SESSION_REVOKED",clock.instant(),Map.of()));client.close();subs.forEach(this::notifyWatchers); } });
             auctions.recover();
             listener=createListener();listener.bind(new InetSocketAddress(config.host(),config.port()),config.maxClients());
-            Dispatcher dispatcher=new Dispatcher(db,auth,auctions,commands,logs,reports,photos,clock,config,this::metrics);
+            if (config.demoAuctions()) {
+                int published = DemoAuctions.populate(auth,auctions,clock);
+                if (published>0) logs.record("DEMO_AUCTIONS_STARTED","Opublikowano aukcje demonstracyjne: "+published+".");
+            }
+            Dispatcher dispatcher=new Dispatcher(db,auth,auctions,commands,logs,reports,photos,clock,config,this::metrics,this::notifyWatchers);
             executor.submit(tasks.track("ACCEPTOR","TCP",()->accept(dispatcher)));executor.submit(tasks.track("MONITOR","stan serwera",this::monitor));
             logs.record("SERVER_STARTED","Uruchomiono serwer i odtworzono aukcje.");
         } catch(Exception e) { close();throw e; }
@@ -58,7 +63,7 @@ public final class ServerApp implements AutoCloseable {
             try {
                 Socket socket=listener.accept();
                 if(!clientSlots.tryAcquire()) { socket.close();continue; }
-                ClientSessionHandler client=new ClientSessionHandler(socket,dispatcher,executor,bytes,c->{clients.remove(c);clientSlots.release();logs.record("CLIENT_DISCONNECTED","Zamknięto połączenie klienta.");},this::unavailable,tasks);
+                ClientSessionHandler client=new ClientSessionHandler(socket,dispatcher,executor,bytes,c->{var subs=List.copyOf(c.subscriptions);c.subscriptions.clear();clients.remove(c);clientSlots.release();subs.forEach(this::notifyWatchers);logs.record("CLIENT_DISCONNECTED","Zamknięto połączenie klienta.");},this::unavailable,tasks);
                 clients.add(client);
                 try { executor.submit(tasks.track("CLIENT","połączenie",client));logs.record("CLIENT_CONNECTED","Przyjęto połączenie klienta."); }
                 catch(RejectedExecutionException e) { client.close();clients.remove(client);clientSlots.release(); }
@@ -96,7 +101,30 @@ public final class ServerApp implements AutoCloseable {
             // Private drafts are never broadcast, even before subscription authorization finishes.
             if(auction.publishedAt()==null)continue;
             client.send(Wire.event("CATALOG_INVALIDATED",clock.instant(),Map.of()));
+            if (Objects.equals(client.userId,auction.winnerId()))
+                client.send(Wire.event("WIN_AVAILABLE",clock.instant(),Map.of()));
+            if (auction.status()==Models.Status.FINISHED && Objects.equals(client.userId,auction.ownerId())) {
+                var ended=new LinkedHashMap<String,Object>();
+                ended.put("auctionId",auction.auctionId());ended.put("auctionNumber",auction.auctionNumber());
+                ended.put("title",auction.title());ended.put("bidCount",auction.bidCount());
+                ended.put("finalPrice",auction.currentPrice());ended.put("winnerName",auction.leaderName());
+                client.send(Wire.event("OWNER_AUCTION_ENDED",clock.instant(),ended));
+            }
             if(client.subscriptions.contains(auction.auctionId()))client.send(Wire.event("AUCTION_SNAPSHOT",clock.instant(),auction));
+        }
+    }
+    private void notifyOutbid(Long previousLeaderId,Auction auction) {
+        if(previousLeaderId==null||auction.currentPrice()==null)return;
+        var payload=Map.of("auctionId",auction.auctionId(),"auctionNumber",auction.auctionNumber(),"title",auction.title(),"amount",auction.currentPrice(),"leaderName",auction.leaderName()==null?"":auction.leaderName());
+        for(ClientSessionHandler client:clients) {
+            if(Objects.equals(client.userId,previousLeaderId)) client.send(Wire.event("OUTBID",clock.instant(),payload));
+        }
+    }
+    private void notifyWatchers(UUID auctionId) {
+        long count=clients.stream().filter(c->c.userId!=null&&c.subscriptions.contains(auctionId)).count();
+        var event=Wire.event("AUCTION_WATCHERS",clock.instant(),Map.of("auctionId",auctionId,"count",count));
+        for(ClientSessionHandler client:clients) {
+            if(client.userId!=null&&client.subscriptions.contains(auctionId)) client.send(event);
         }
     }
     public boolean isHealthy() { return healthy&&!closed.get(); }

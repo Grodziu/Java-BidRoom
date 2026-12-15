@@ -20,15 +20,79 @@ public final class AuctionService implements AutoCloseable {
     private final Semaphore capacity;private final int maxAuctions;
     private volatile boolean closed;
     private Consumer<Auction> publisher=a->{ };
+    private java.util.function.BiConsumer<Long,Auction> outbidListener=(u,a)->{ };
     private Consumer<Exception> failure=e->{ };
     public AuctionService(Database db,AuthService auth,CommandService commands,Clock clock,int maxAuctions,TaskRegistry tasks) {
         this.db=db;this.auth=auth;this.commands=commands;this.clock=clock;this.maxAuctions=maxAuctions;this.tasks=tasks;capacity=new Semaphore(maxAuctions);
     }
     public void onSnapshot(Consumer<Auction> listener) { publisher=listener; }
+    public void onOutbid(java.util.function.BiConsumer<Long,Auction> listener) { outbidListener=listener; }
     public void onFailure(Consumer<Exception> listener) { failure=listener; }
     public AuctionRepository repository() { return repository; }
     public AuctionRuntimes runtimes() { return runtimes; }
     public int liveCount() { return maxAuctions-capacity.availablePermits(); }
+
+    public Map<String,Object> simulateRace(UUID auctionId) throws Exception {
+        require(!closed,"TEMPORARILY_UNAVAILABLE","Serwer jest chwilowo niedostępny.");
+        Auction before = db.read(c -> repository.get(c,auctionId,false));
+        require(before.status()==Status.ACTIVE,"AUCTION_NOT_ACTIVE","Symulację wyścigu można uruchomić tylko na aktywnej aukcji.");
+        require(now().isBefore(before.endAt()),"AUCTION_ENDED","Czas aukcji minął.");
+        List<User> bidders = auth.raceBidders();
+        for (User bidder : bidders) {
+            require(!before.ownerId().equals(bidder.id()),"OWN_AUCTION","Właściciel aukcji nie może brać udziału w symulacji wyścigu.");
+        }
+        long contested = BidPolicy.minimum(before);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch startGate = new CountDownLatch(1);
+        long raceStart = System.nanoTime();
+        List<Map<String,Object>> outcomes = new ArrayList<>(2);
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Map<String,Object>> first = pool.submit(raceTask("Wątek A",bidders.get(0),auctionId,contested,ready,startGate));
+            Future<Map<String,Object>> second = pool.submit(raceTask("Wątek B",bidders.get(1),auctionId,contested,ready,startGate));
+            if (!ready.await(5,TimeUnit.SECONDS)) throw new BusinessException("TEMPORARILY_UNAVAILABLE","Nie udało się zsynchronizować wątków symulacji.");
+            startGate.countDown();
+            outcomes.add(first.get(10,TimeUnit.SECONDS));
+            outcomes.add(second.get(10,TimeUnit.SECONDS));
+        }
+        long totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-raceStart);
+        long accepted = outcomes.stream().filter(o -> Boolean.TRUE.equals(o.get("ok"))).count();
+        long rejected = outcomes.size()-accepted;
+        Auction after = db.read(c -> repository.get(c,auctionId,false));
+        var payload = new LinkedHashMap<String,Object>();
+        payload.put("auctionId",auctionId);
+        payload.put("auctionNumber",after.auctionNumber());
+        payload.put("title",after.title());
+        payload.put("contestedAmount",contested);
+        payload.put("durationMs",totalMs);
+        payload.put("acceptedCount",accepted);
+        payload.put("rejectedCount",rejected);
+        payload.put("threads",outcomes);
+        payload.put("auction",after);
+        return payload;
+    }
+
+    private Callable<Map<String,Object>> raceTask(String label,User bidder,UUID auctionId,long amount,
+                                                  CountDownLatch ready,CountDownLatch startGate) {
+        return () -> {
+            ready.countDown();
+            startGate.await();
+            Thread current = Thread.currentThread();
+            long t0 = System.nanoTime();
+            Wire response = mutate(bidder,UUID.randomUUID(),"PLACE_BID",new PlaceBid(auctionId,amount));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-t0);
+            boolean ok = Boolean.TRUE.equals(response.ok());
+            var entry = new LinkedHashMap<String,Object>();
+            entry.put("label",label);
+            entry.put("bidder",bidder.displayName());
+            entry.put("threadId",current.threadId());
+            entry.put("virtual",current.isVirtual());
+            entry.put("ok",ok);
+            entry.put("code",ok ? "ACCEPTED" : response.error().code());
+            entry.put("message",ok ? "Oferta przyjęta ("+amount+" pkt) — transakcja zatwierdzona." : response.error().message());
+            entry.put("durationMs",elapsedMs);
+            return entry;
+        };
+    }
     public void recover() throws Exception {
         List<Auction> all=db.read(repository::live);
         if(all.size()>maxAuctions) throw new IllegalStateException("Zwiększ BIDROOM_MAX_LIVE_AUCTIONS do co najmniej "+all.size());
@@ -48,11 +112,12 @@ public final class AuctionService implements AutoCloseable {
         };
         require(id!=null,"BAD_REQUEST","Brak identyfikatora aukcji.");
         AtomicBoolean reserved=new AtomicBoolean();boolean transferred=false;
+        java.util.concurrent.atomic.AtomicReference<Long> previousLeader=new java.util.concurrent.atomic.AtomicReference<>();
         try(var lease=runtimes.acquire(id)) {
             require(!closed,"TEMPORARILY_UNAVAILABLE","Serwer jest chwilowo niedostępny.");
             CommandService.Outcome outcome=db.transaction(c -> {
                 User current=auth.active(c,actor.id(),true);
-                return commands.execute(c,current,request,operation,typed,() -> apply(c,current,request,id,operation,typed,reserved));
+                return commands.execute(c,current,request,operation,typed,() -> apply(c,current,request,id,operation,typed,reserved,previousLeader));
             });
             if(!outcome.replayed()&&Boolean.TRUE.equals(outcome.response().ok())) {
                 Auction snapshot=operation.equals("PLACE_BID")
@@ -64,20 +129,20 @@ public final class AuctionService implements AutoCloseable {
                     catch(RuntimeException e) { failure.accept(e);throw e; }
                 }
                 lease.context.changed.signalAll();publisher.accept(snapshot);
+                Long outbidUser=previousLeader.get();
+                if(outbidUser!=null&&!outbidUser.equals(actor.id())) outbidListener.accept(outbidUser,snapshot);
             }
             return outcome.response();
         } finally { if(reserved.get()&&!transferred)capacity.release(); }
     }
-    private Object apply(Connection c,User actor,UUID request,UUID id,String op,Object input,AtomicBoolean reserved) throws Exception {
+    private Object apply(Connection c,User actor,UUID request,UUID id,String op,Object input,AtomicBoolean reserved,java.util.concurrent.atomic.AtomicReference<Long> previousLeader) throws Exception {
         if(op.equals("CREATE_DRAFT")) {
-            Draft d=(Draft)input;validate(d);Instant now=now();
-            Sql.update(c,"INSERT INTO auction(id,owner_id,title,description,category,status,starting_price,min_increment,start_at,duration_seconds,created_at,updated_at) VALUES(?,?,?,?,?,'DRAFT',?,?,?,?,?,?)",
-                id,actor.id(),d.title().strip(),d.description().strip(),d.category(),d.startingPrice(),d.minIncrement(),d.startAt()==null?null:BidPolicy.precise(d.startAt()),d.durationSeconds(),now,now);
-            Auction result=repository.get(c,id,false);repository.event(c,result,"DRAFT_CREATED",actor.id(),now,Map.of());return result;
+            return createDraft(c,id,actor,(Draft)input,null,now());
         }
         Auction a=repository.get(c,id,true);Instant now=now();
         if(op.equals("PLACE_BID")) {
             PlaceBid inputBid=(PlaceBid)input;Instant end=BidPolicy.accept(a,actor.id(),inputBid.amount(),now);UUID bidId=UUID.randomUUID();
+            previousLeader.set(a.leaderId());
             Sql.update(c,"INSERT INTO bid VALUES(?,?,?,?,?,?,?)",bidId,id,actor.id(),a.bidCount()+1,inputBid.amount(),now,request);
             Sql.update(c,"UPDATE auction SET current_price=?,leader_id=?,bid_count=bid_count+1,version=version+1,end_at=?,updated_at=? WHERE id=?",inputBid.amount(),actor.id(),end,now,id);
             Auction changed=repository.get(c,id,false);
@@ -94,11 +159,9 @@ public final class AuctionService implements AutoCloseable {
             }
             case "PUBLISH_AUCTION" -> {
                 Publish p=(Publish)input;require(a.status()==Status.DRAFT,"FORBIDDEN","Można opublikować tylko szkic.");version(a,p.expectedVersion());
-                require(a.photoVersion()>0,"PHOTO_REQUIRED","Dodaj zdjęcie przedmiotu przed publikacją.");
-                Instant start=a.startAt()==null?now:a.startAt();require(!start.isBefore(now),"VALIDATION_ERROR","Planowany początek już minął. Zmień szkic.");
+                Instant start=publicationStart(a,now);
                 require(capacity.tryAcquire(),"CAPACITY_REACHED","Limit trwających i zaplanowanych aukcji został osiągnięty.");reserved.set(true);
-                Instant end=start.plusSeconds(a.durationSeconds());
-                Sql.update(c,"UPDATE auction SET status=?,start_at=?,initial_end_at=?,end_at=?,published_at=?,version=version+1,updated_at=? WHERE id=?",start.isAfter(now)?"SCHEDULED":"ACTIVE",start,end,end,now,now,id);
+                return publishDraft(c,a,actor,start,now);
             }
             case "CANCEL_AUCTION" -> {
                 Cancel cancel=(Cancel)input;String reason=AuthService.text(cancel.reason(),2,500,"Powód anulowania");
@@ -111,6 +174,59 @@ public final class AuctionService implements AutoCloseable {
             default -> throw new BusinessException("BAD_REQUEST","Nieznane polecenie.");
         }
         Auction changed=repository.get(c,id,false);repository.event(c,changed,op,actor.id(),now,Map.of());return changed;
+    }
+
+    boolean publishDemo(User seller,String key,Draft draft,byte[] image) throws Exception {
+        if (db.read(c -> repository.hasLiveDemo(c,key)) || !capacity.tryAcquire()) return false;
+        UUID id = UUID.randomUUID();
+        boolean transferred = false;
+        try (var lease = runtimes.acquire(id)) {
+            PhotoService.PreparedPhoto photo = PhotoService.prepare(image);
+            Auction auction = db.transaction(c -> {
+                User actor = auth.active(c,seller.id(),true);
+                Instant now = now();
+                Auction saved = createDraft(c,id,actor,draft,key,now);
+                saved = PhotoService.save(c,repository,saved,actor,photo,now);
+                return publishDraft(c,saved,actor,publicationStart(saved,now),now);
+            });
+            start(lease.context,auction);
+            transferred = true;
+            return true;
+        } finally {
+            if (!transferred) capacity.release();
+        }
+    }
+
+    private Auction createDraft(Connection c,UUID id,User actor,Draft draft,String demoKey,Instant now) throws Exception {
+        validate(draft);
+        Sql.update(c,"""
+            INSERT INTO auction(id,owner_id,title,description,category,status,starting_price,min_increment,
+                                start_at,duration_seconds,created_at,updated_at,demo_product_key)
+            VALUES(?,?,?,?,?,'DRAFT',?,?,?,?,?,?,?)
+            """,id,actor.id(),draft.title().strip(),draft.description().strip(),draft.category(),
+            draft.startingPrice(),draft.minIncrement(),draft.startAt()==null?null:BidPolicy.precise(draft.startAt()),
+            draft.durationSeconds(),now,now,demoKey);
+        Auction saved = repository.get(c,id,false);
+        repository.event(c,saved,"DRAFT_CREATED",actor.id(),now,Map.of());
+        return saved;
+    }
+
+    private Instant publicationStart(Auction draft,Instant now) {
+        require(draft.photoVersion()>0,"PHOTO_REQUIRED","Dodaj zdjęcie przedmiotu przed publikacją.");
+        Instant start = draft.startAt()==null ? now : draft.startAt();
+        require(!start.isBefore(now),"VALIDATION_ERROR","Planowany początek już minął. Zmień szkic.");
+        return start;
+    }
+
+    private Auction publishDraft(Connection c,Auction draft,User actor,Instant start,Instant now) throws Exception {
+        Instant end = start.plusSeconds(draft.durationSeconds());
+        Sql.update(c,"""
+            UPDATE auction SET status=?,start_at=?,initial_end_at=?,end_at=?,published_at=?,version=version+1,updated_at=?
+            WHERE id=?
+            """,start.isAfter(now)?"SCHEDULED":"ACTIVE",start,end,end,now,now,draft.auctionId());
+        Auction published = repository.get(c,draft.auctionId(),false);
+        repository.event(c,published,"PUBLISH_AUCTION",actor.id(),now,Map.of());
+        return published;
     }
     private void validate(Draft d) {
         AuthService.text(d.title(),2,120,"Tytuł");AuthService.text(d.description(),0,4000,"Opis");

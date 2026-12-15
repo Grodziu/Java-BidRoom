@@ -5,9 +5,9 @@ $data=Join-Path $BidRoomHome "clients/$Session"
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 $run=Join-Path $data ('run-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $run,(Join-Path $run 'lib') | Out-Null
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'client/target/client-1.1.1.jar') -Destination $run
+Copy-Item -LiteralPath (Join-Path $ProjectRoot 'client/target/client-1.4.0.jar') -Destination $run
 Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'client/target/lib') -Filter '*.jar' | Copy-Item -Destination (Join-Path $run 'lib')
-$jar=Join-Path $run 'client-1.1.1.jar'
+$jar=Join-Path $run 'client-1.4.0.jar'
 $lib=Join-Path $run 'lib/*'
 $arguments='-Xms32m -Xmx192m -Dfile.encoding=UTF-8 "-Dbidroom.dataDir='+$data+'" -Dbidroom.port='+$Port+' -cp "'+$jar+';'+$lib+'" pl.edu.bidroom.client.Launcher'
 # This is the interactive application window. Only background servers/helpers run hidden.

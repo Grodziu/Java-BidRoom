@@ -36,7 +36,7 @@ Kontrakt implementacyjny. Zmianę nazw/pól należy wprowadzić jednocześnie w 
 
 Błąd: `ok:false`, `error:{code, message}`, bez stosu wyjątków, SQL i sekretów. Minimum jest podane w komunikacie `BID_TOO_LOW`; aktualny snapshot można pobrać przez `GET_AUCTION`. Komunikat UI jest polski. `serverTime` służy synchronizacji prezentacji, a nie gwarancji zerowego opóźnienia. Klient nie synchronizuje zegara odpowiedzią na mutację, ponieważ odtworzony wynik może zawierać dawny czas.
 
-Zdarzenie: `kind:"EVENT"`, `eventType`, `serverTime`, `payload`, bez `requestId`. `AUCTION_SNAPSHOT` zawiera pełny publiczny stan z `auctionId`, `version`, `status`, tytułem, właścicielem, `startAt`, `initialEndAt`, `endAt`, ceną startową, minimalnym przebiciem, najwyższą ofertą/liderem albo `null`, liczbą ofert i wynikiem. `CATALOG_INVALIDATED` jest sygnałem do odświeżenia listy z krótkim scalaniem kolejnych sygnałów. `SESSION_REVOKED` kończy zalogowaną sesję. Szczegóły szkiców nie są rozsyłane publicznie.
+Zdarzenie: `kind:"EVENT"`, `eventType`, `serverTime`, `payload`, bez `requestId`. `AUCTION_SNAPSHOT` zawiera pełny publiczny stan z `auctionId`, `version`, `status`, tytułem, właścicielem, `startAt`, `initialEndAt`, `endAt`, ceną startową, minimalnym przebiciem, najwyższą ofertą/liderem albo `null`, liczbą ofert i wynikiem. `AUCTION_WATCHERS` przekazuje `{auctionId, count}` subskrybentom przy zmianie liczby obserwatorów. `OUTBID` powiadamia poprzedniego lidera `{auctionId, auctionNumber, title, amount, leaderName}` po zatwierdzeniu wyższej oferty. `OWNER_AUCTION_ENDED` powiadamia wystawiającego `{auctionId, auctionNumber, title, bidCount, finalPrice, winnerName}` po zakończeniu jego aukcji. `CATALOG_INVALIDATED` jest sygnałem do odświeżenia listy z krótkim scalaniem kolejnych sygnałów. `SESSION_REVOKED` kończy zalogowaną sesję. Szczegóły szkiców nie są rozsyłane publicznie.
 
 ## Operacje
 
@@ -48,7 +48,9 @@ Zdarzenie: `kind:"EVENT"`, `eventType`, `serverTime`, `payload`, bez `requestId`
 | `SESSION_RESUME` | token / użytkownik lub `SESSION_EXPIRED` | Przed logowaniem nowego socketu. |
 | `LOGOUT` | Bez danych / potwierdzenie unieważnienia | Zalogowany. |
 | `PING` | Bez danych / czas serwera | Każdy aktywny socket. |
-| `LIST_AUCTIONS` | `view` (active/scheduled/mine/history), `category`, `query`, `offset`, `pageSize` / `items`, `nextOffset`, `hasMore` | Zalogowany; `mine` udostępnia własne szkice. |
+| `LIST_AUCTIONS` | `view` (active/scheduled/bidding/bidding_active/won/won_unacked/won_acked/mine/mine_active/mine_drafts/mine_finished/history/admin_all), `category`, `query`, `sort` (NEWEST/ENDING_SOON/MOST_BIDS/HIGHEST_PRICE), `offset`, `pageSize` / `items`, `nextOffset`, `hasMore` | Zalogowany; `mine*` udostępnia własne szkice, `admin_all` wymaga ADMIN. |
+| `GET_USER_STATS` | `{}` / `activeLeading`, `activeOutbid`, `wonAuctions`, `totalBids`, `createdAuctions` | Zalogowany. |
+| `GET_AUCTION_OUTCOME` | `auctionId` / `uniqueBidders`, `extensionCount`, `winnerAcknowledgedAt`, `startingPrice`, `finalPrice`, `bidCount`, `winnerId`, `winnerName` | Widoczna aukcja. |
 | `GET_AUCTION` | auctionId / snapshot i opis | Zgodnie z widocznością. |
 | `GET_BIDS` | auctionId, afterSequence, limit / `items`, `nextSequence`, `hasMore` | Zgodnie z widocznością. |
 | `SUBSCRIBE_AUCTION` | auctionId / aktualny snapshot po rejestracji obserwatora | Maks. 4 subskrypcje/socket. |
@@ -62,20 +64,35 @@ Zdarzenie: `kind:"EVENT"`, `eventType`, `serverTime`, `payload`, bez `requestId`
 | `EXPORT_REPORT_START` | auctionId / reportId, liczba bajtów, SHA-256 | Zakończona/anulowana widoczna aukcja. |
 | `EXPORT_REPORT_CHUNK` | reportId, offset / base64, nextOffset, eof | Właściciel uchwytu eksportu. |
 | `LOG_BATCH` | Lista logów / lista trwale zapisanych lub już istniejących eventId | Uwierzytelniona sesja. |
-| `ADMIN_LIST_USERS` | query, offset, pageSize / items, nextOffset, hasMore; użytkownicy bez hashy | ADMIN. |
+| `ADMIN_LIST_USERS` | query, offset, pageSize, orderBy, descending / items, nextOffset, hasMore | ADMIN. Domyślna kolejność to rosnący numer konta. |
 | `ADMIN_CREATE_USER` | login, displayName, password, role / użytkownik | ADMIN. |
 | `ADMIN_SET_USER_STATUS` | userId, enabled, reason / potwierdzenie | ADMIN, ochrona ostatniego administratora. |
-| `ADMIN_GET_LOGS` | origin, userId, auctionId, from, to, level, offset, pageSize / items, nextOffset, hasMore | ADMIN. |
+| `ADMIN_GET_LOGS` | origin, userId, auctionId, from, to, level, offset, pageSize, orderBy, descending / items, nextOffset, hasMore, asOf | ADMIN. Domyślnie od najnowszego czasu otrzymania. |
+| `ADMIN_GET_AUDIT` | source (opcjonalnie AUCTION/SECURITY), offset, pageSize / items, nextOffset, hasMore | ADMIN. Transakcyjny audyt biznesowy z `auction_event` i `security_audit`. |
+| `ADMIN_SIMULATE_RACE` | `auctionId` / `auctionNumber`, `title`, `contestedAmount`, `durationMs`, `acceptedCount`, `rejectedCount`, `threads` (2 wątki wirtualne `CountDownLatch`), `auction` | ADMIN, wyłącznie profil lokalny (`profile != production`). Demonstruje serializację 2 równoczesnych ofert o tę samą kwotę. |
 
 Domyślna strona 20, maksymalna 100. Długie opisy wyłącznie w szczegółach, nie na liście. Rozmiar strony/ramki ogranicza też rzeczywista liczba bajtów; przycięcie strony musi zwrócić poprawny wskaźnik dalszego pobierania, nie uszkodzony JSON. Tekst tytułu do 120 znaków, opis do 4000, powód do 500. Dla wyszukiwania i sortowania tylko jawna lista dozwolonych pól.
 
 W implementacji 1.1.0 `GET_BIDS` domyślnie zwraca 50 ofert. Kursor `offset` ma zakres 0–1 000 000. Strony list są przycinane do 60 000 bajtów koperty. Kategorie to `ELECTRONICS`, `BOOKS`, `ACCESSORIES`, `OTHER`; pusty tekst oznacza brak filtra.
+
+Od 1.2.1 obie listy administracyjne sortują wyniki przed podziałem na strony. `orderBy` i `descending` są opcjonalne. Konta obsługują `ID`, `LOGIN`, `NAME`, `ROLE` i `ENABLED`. Przy równych kluczach kolejność ustala numer konta. Logi obsługują `RECEIVED_AT` i `CLIENT_OCCURRED_AT`. Zdarzenia bez czasu klienta trafiają na koniec tej drugiej kolejności. Skopiuj `asOf` z odpowiedzi do filtra `to` przy pobieraniu dalszych stron, aby utrzymać górną granicę czasu odbioru.
 
 Pola szkicu: `auctionId` (null przy tworzeniu), `expectedVersion`, `title`, `description`, `category`, `startingPrice`, `minIncrement`, `startAt` (null = start przy publikacji), `durationSeconds` (60–604800). Kwoty mają zakres 1–10^12.
 
 `PLACE_BID` zwraca `bidId`, `amount`, `acceptedAt`, `auctionVersion`, `endAt` oraz pełny snapshot w `auction`. Snapshot odpowiada rekordowi `Models.Auction`: `auctionId`, `ownerId`, `ownerName`, `title`, `description`, `category`, `status`, `startingPrice`, `minIncrement`, `startAt`, `initialEndAt`, `endAt`, `durationSeconds`, `currentPrice`, `leaderId`, `leaderName`, `bidCount`, `version`, `publishedAt`, `finishedAt`, `cancelReason`, `auctionNumber`, `photoVersion`. Wynik wyprowadza się z `status`: zwycięzca i cena istnieją wyłącznie dla FINISHED z co najmniej jedną ofertą; lider w CANCELLED nie jest zwycięzcą.
 
 `LOG_BATCH` przekazuje obiekt `{entries:[...]}`, odpowiedź to `{eventIds:[...]}`. `GET_COMMAND_RESULT` zwraca `{status:"FOUND",result:...}` albo `{status:"UNKNOWN"}`. Raport startuje odpowiedzią `{reportId,bytes,sha256,filename}`. Sesja loginu to `{token,user,expiresAt}`; `SESSION_RESUME` zwraca `{user}`. Rejestracja zwraca bezpieczny rekord użytkownika `{id,login,displayName,role,enabled,legacyId}`.
+
+## Powiadomienia o wygranej od 1.2.0
+
+Serwer ogłasza obsługę powiadomień w `HELLO` przez `winNotices:true`. Po zatwierdzeniu wyniku `FINISHED` wysyła zalogowanemu zwycięzcy zdarzenie `WIN_AVAILABLE` z pustym obiektem danych. Nie jest wymagana subskrypcja aukcji. Klient pyta także po zalogowaniu i odzyskaniu połączenia.
+
+| Operacja po zalogowaniu | Dane i odpowiedź |
+|---|---|
+| `GET_WIN_NOTICE` | `{}` → najstarsza niepotwierdzona wygrana bieżącego konta w `{win:{auctionId,auctionNumber,title,amount}}` lub `{}`. |
+| `ACK_WIN_NOTICE` | `{auctionId}` → `{}`. Zapis wymaga potwierdzonej wygranej bieżącego konta. Powtórzenie jest bezpieczne. |
+
+Wynik jest odczytywany z PostgreSQL. Zamknięcie lub otwarcie wyniku z powiadomienia zapisuje potwierdzenie trwale. Niepotwierdzona wygrana pozostaje do odczytu po restarcie i na innym urządzeniu. Migracja V004 oznacza wyniki sprzed aktualizacji jako odczytane. Dodatek zachowuje ramkowanie i wersję protokołu 2.
 
 ## Idempotencja i utrata odpowiedzi
 

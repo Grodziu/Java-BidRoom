@@ -9,16 +9,18 @@ import pl.edu.bidroom.common.Json;
 
 public record ServerConfig(String profile, String host, int port, String dbUrl, String dbUser, String dbPassword,
                            int poolSize, int maxClients, int maxAuctions, boolean tls, String keyStore, String keyPassword,
-                           String hmacSecret, Path dataDir, String adminLogin, String adminPassword) {
+                           String hmacSecret, Path dataDir, String adminLogin, String adminPassword, boolean demoAuctions) {
     public static ServerConfig environment() {
         Map<String,String> e = configuration(System.getProperty("bidroom.config"), System.getenv());
         String local = e.getOrDefault("LOCALAPPDATA",System.getProperty("user.home"));
-        return new ServerConfig(e.getOrDefault("BIDROOM_PROFILE","local"), e.getOrDefault("BIDROOM_BIND_HOST","127.0.0.1"),
+        String profile = e.getOrDefault("BIDROOM_PROFILE","local");
+        return new ServerConfig(profile, e.getOrDefault("BIDROOM_BIND_HOST","127.0.0.1"),
             integer(e,"BIDROOM_PORT",5001),e.getOrDefault("BIDROOM_DB_URL","jdbc:postgresql://127.0.0.1:55432/bidroom_dev"),
             e.getOrDefault("BIDROOM_DB_USER","bidroom"),e.get("BIDROOM_DB_PASSWORD"), integer(e,"BIDROOM_DB_POOL_SIZE",4),
             integer(e,"BIDROOM_MAX_CLIENTS",32),integer(e,"BIDROOM_MAX_LIVE_AUCTIONS",16),Boolean.parseBoolean(e.getOrDefault("BIDROOM_TLS_REQUIRED","false")),
             e.get("BIDROOM_TLS_KEYSTORE"),e.get("BIDROOM_TLS_KEYSTORE_PASSWORD"),e.get("BIDROOM_COMMAND_HMAC_SECRET"),
-            Path.of(e.getOrDefault("BIDROOM_DATA_DIR",Path.of(local,"BidRoom","server").toString())), e.get("BIDROOM_BOOTSTRAP_ADMIN_LOGIN"), e.get("BIDROOM_BOOTSTRAP_ADMIN_PASSWORD"));
+            Path.of(e.getOrDefault("BIDROOM_DATA_DIR",Path.of(local,"BidRoom","server").toString())), e.get("BIDROOM_BOOTSTRAP_ADMIN_LOGIN"), e.get("BIDROOM_BOOTSTRAP_ADMIN_PASSWORD"),
+            Boolean.parseBoolean(e.getOrDefault("BIDROOM_DEMO_AUCTIONS",Boolean.toString(profile.equals("local")))));
     }
     // Opt-in local configuration for IDE Run/Debug; production continues to use environment variables.
     static Map<String,String> configuration(String file, Map<String,String> environment) {

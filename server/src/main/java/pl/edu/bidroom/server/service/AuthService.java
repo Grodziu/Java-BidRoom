@@ -43,7 +43,7 @@ public final class AuthService {
     public Login login(Credentials input) throws Exception {
         String login=input.login()==null?"":input.login().strip().toLowerCase(Locale.ROOT);
         record Stored(User user,PasswordHasher.Hash hash) { }
-        Stored saved=db.read(c -> Sql.one(c,"SELECT * FROM app_user WHERE login_normalized=?",r -> new Stored(map(r),new PasswordHasher.Hash(r.getBytes("password_hash"),r.getBytes("password_salt"),r.getInt("password_iterations"))),login));
+        Stored saved=db.read(c -> Sql.one(c,"SELECT * FROM app_user WHERE login_normalized=? AND NOT demo_seller",r -> new Stored(map(r),new PasswordHasher.Hash(r.getBytes("password_hash"),r.getBytes("password_salt"),r.getInt("password_iterations"))),login));
         boolean matches=passwords.matches(input.password(),saved==null?dummy:saved.hash());
         require(saved!=null&&matches&&saved.user().enabled(),"INVALID_CREDENTIALS","Nieprawidłowy login lub hasło.");
         sweep(); require(sessions.size()<1024,"CAPACITY_REACHED","Limit sesji. Spróbuj później.");
@@ -72,11 +72,50 @@ public final class AuthService {
         return insert(c,login(input.login()),text(input.displayName(),2,50,"Nazwa wyświetlana"),hash,input.role(),actor.id());
     }
     public PasswordHasher.Hash hash(String password) { return passwords.create(password); }
+    User demoSeller() throws Exception {
+        String lookup = "SELECT * FROM app_user WHERE demo_seller";
+        User existing = db.read(c -> Sql.one(c,lookup,AuthService::map));
+        if (existing != null) return existing;
+
+        PasswordHasher.Hash hash = passwords.create(UUID.randomUUID().toString()+UUID.randomUUID());
+        return db.transaction(c -> {
+            Sql.advisory(c,ADMIN_LOCK);
+            User saved = Sql.one(c,lookup,AuthService::map);
+            if (saved != null) return saved;
+            String login = "bidroom-demo-"+UUID.randomUUID().toString().substring(0,18);
+            User seller = insert(c,login,"Sklep Politechniki Krakowskiej (demo)",hash,"USER",null);
+            Sql.update(c,"UPDATE app_user SET demo_seller=true WHERE id=?",seller.id());
+            return seller;
+        });
+    }
+
+    public List<User> raceBidders() throws Exception {
+        return List.of(
+            ensureRaceBidder("race.symulator.a","Symulator Wyścigu A"),
+            ensureRaceBidder("race.symulator.b","Symulator Wyścigu B")
+        );
+    }
+
+    private User ensureRaceBidder(String normalizedLogin,String displayName) throws Exception {
+        String lookup = "SELECT * FROM app_user WHERE login_normalized=?";
+        User existing = db.read(c -> Sql.one(c,lookup,AuthService::map,normalizedLogin));
+        if (existing != null) return existing;
+        PasswordHasher.Hash hash = passwords.create(UUID.randomUUID().toString()+UUID.randomUUID());
+        return db.transaction(c -> {
+            Sql.advisory(c,ADMIN_LOCK);
+            User saved = Sql.one(c,lookup,AuthService::map,normalizedLogin);
+            if (saved != null) return saved;
+            return insert(c,normalizedLogin,displayName,hash,"USER",null);
+        });
+    }
+
     public User setStatus(Connection c,User actor,UserStatus input) throws SQLException {
         require(actor.admin(),"FORBIDDEN","Wymagane uprawnienia administratora.");
         String reason=text(input.reason(),2,500,"Powód");
         User target=Sql.one(c,"SELECT * FROM app_user WHERE id=? FOR UPDATE",AuthService::map,input.userId());
         require(target!=null,"NOT_FOUND","Nie znaleziono użytkownika.");
+        require(!Boolean.TRUE.equals(Sql.one(c,"SELECT demo_seller FROM app_user WHERE id=?",r->r.getBoolean(1),target.id())),
+            "FORBIDDEN","Wystawca demonstracyjny jest kontem systemowym.");
         if(target.admin()&&target.enabled()&&!input.enabled()) {
             long count=Sql.one(c,"SELECT count(*) FROM app_user WHERE role='ADMIN' AND enabled",r->r.getLong(1));
             require(count>1,"FORBIDDEN","Nie można zablokować ostatniego administratora.");
@@ -85,8 +124,17 @@ public final class AuthService {
         audit(c,actor.id(),target.id(),input.enabled()?"ACCOUNT_ENABLED":"ACCOUNT_DISABLED",Map.of("reason",reason));
         return new User(target.id(),target.login(),target.displayName(),target.role(),input.enabled(),target.legacyId());
     }
-    public List<User> users(Connection c,String query,int offset,int limit) throws SQLException {
-        return Sql.list(c,"SELECT * FROM app_user WHERE login_normalized LIKE ? ORDER BY login_normalized LIMIT ? OFFSET ?",AuthService::map,"%"+query.toLowerCase(Locale.ROOT)+"%",limit,offset);
+    public enum UserOrder {
+        ID("id"), LOGIN("login_normalized"), NAME("lower(display_name)"), ROLE("role"), ENABLED("NOT enabled");
+
+        private final String column;
+        UserOrder(String column) { this.column=column; }
+    }
+
+    public List<User> users(Connection c,String query,UserOrder order,boolean descending,int offset,int limit) throws SQLException {
+        String direction=descending?" DESC":" ASC";
+        return Sql.list(c,"SELECT * FROM app_user WHERE login_normalized LIKE ? ORDER BY "+order.column+direction
+            +", id ASC LIMIT ? OFFSET ?",AuthService::map,"%"+query.toLowerCase(Locale.ROOT)+"%",limit,offset);
     }
     private User insert(Connection c,String login,String display,PasswordHasher.Hash hash,String role,Long actor) throws SQLException {
         UUID legacy=UUID.randomUUID();Instant now=clock.instant();Long id;

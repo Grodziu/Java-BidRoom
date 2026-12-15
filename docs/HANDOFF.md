@@ -1,10 +1,16 @@
-# Przekazanie BidRoom Marcinowi — 12.11.2026
+# Przekazanie BidRoom zespołowi (Marcin / Oliwia) — 15.12.2026 (v1.4.0)
 
 To skrót ustaleń i punkt startu do dalszej pracy. **Nie potrzeba całej rozmowy z asystentem**: zawierała prywatne hasła i ścieżki. Wymagania, decyzje, protokół i wyniki są zapisane w repozytorium. Najnowsze polecenia zespołu mają pierwszeństwo przed historycznymi planami.
 
 ## Co przejmujesz
 
-Wersja 1.1.1: Java 21, JavaFX, TCP z ramkowanym JSON (publicznie obowiązkowy TLS), PostgreSQL 17, JDBC i Flyway. Jeden serwer i jedna baza. Bez klienta WWW, RMI, ORM, mikroserwisów ani połączeń klientów do bazy.
+Wersja **1.4.0** (rozwinięcie 1.1.1 → 1.2.1 → 1.3.1 → 1.4.0): Java 21, JavaFX, TCP z ramkowanym JSON (protokół v2, publicznie obowiązkowy TLS), PostgreSQL 17, JDBC i Flyway (migracje V001–V004). Jeden serwer i jedna baza. Bez klienta WWW, RMI, ORM, mikroserwisów ani połączeń klientów do bazy.
+
+Nowości od 1.1.1 (obecne w 1.4.0):
+- **Żywa licytacja i Arena (2–4 aukcje naraz)**: równoległe subskrypcje do 4 aktywnych aukcji w jednym oknie z szybkimi podbiciami, strefą dogrywki `< 60 s` i `+30 s`, wykresem przebiegu ceny (`AreaChart`), licznikiem obserwatorów (`AUCTION_WATCHERS`) i powiadomieniami `OUTBID` / `OWNER_AUCTION_ENDED`.
+- **Pełny obieg po wygranej i raporty**: zakładki `Licytowane` i `Wygrane` (z podfiltrami potwierdzenia `won_unacked` / `won_acked`), powiadomienia `WIN_AVAILABLE` / `ACK_WIN_NOTICE`, podsumowanie rozstrzygnięcia (`GET_AUCTION_OUTCOME`), podgląd protokołu `.txt` w aplikacji, ponowne wystawienie jako szkic oraz **eksport CSV** (Excel UTF-8 BOM) zestawień aukcji i historii ofert.
+- **Panel obronny Administracji**: żywe wykresy CPU/JVM, tabela wątków, zakładki `Aukcje` i `Audyt`, sortowanie kont i logów po stronie PostgreSQL oraz lokalna **symulacja wyścigu ofert 2 wątków** (`ADMIN_SIMULATE_RACE`, wyłączona w profilu `production`).
+- **Wygląd i wygoda**: 4-slajdowa karuzela PK, 6 przykładowych aukcji demonstracyjnych (produkty PK + elektronika społecznościowa: klawiatura mechaniczna 75%, słuchawki ANC), przełącznik motywu Ciemny / Jasny PK (`#003571`), opcjonalne dźwięki, trwałe preferencje klienta (`preferences.json` bez sekretów) oraz automatyczne wykrywanie i restart starszej wersji serwera w `1-Start-serwera.cmd`.
 
 Każdy klient ma własne zadanie `Callable` i wątek wirtualny; każda opublikowana niezakończona aukcja ma własny automat i wątek. Koordynacja przez `ExecutorService`, `ReentrantLock`, `Condition`, semafory i kolejki. Wątki wirtualne wymagają Java 21 i spełniają założenie współczesnego `java.util.concurrent`, rozwijanego od Java 1.5. Nie zastępuj tego ręcznym `new Thread().start()`.
 
@@ -17,9 +23,8 @@ Zdjęcie JPG/PNG jest wymagane przed publikacją nowej aukcji; trafia porcjami T
 | Element | Do czego służy |
 |---|---|
 | Repozytorium / źródłowy ZIP | Dalsze programowanie, IntelliJ, testy, zasoby i instrukcje |
-| `BidRoom-1.1.1.exe` z lokalnego wydania | Instalator klienta z Javą/JavaFX, adres `127.0.0.1:5001`; test na komputerze z uruchomionym lokalnym serwerem |
-| `BidRoom-serwer-1.1.1.zip` | Skompilowany serwer, pliki Docker/VPS, instrukcja i schemat; potrzebuje PostgreSQL i konfiguracji wygenerowanej na serwerze |
-| `BidRoom-przekazanie-1.1.1.zip` | Alternatywny komplet do przekazania: źródła, lokalny instalator i pakiet serwera; bez istniejących kont i sekretów |
+| `BidRoom-1.4.0.exe` (budowany przez `scripts/build-installer.ps1`) | Instalator klienta z Javą/JavaFX, adres `127.0.0.1:5001`; test na komputerze z uruchomionym lokalnym serwerem |
+| `BidRoom-serwer-1.4.0.zip` (budowany przez `scripts/build-server-package.ps1`) | Skompilowany serwer, pliki Docker/VPS, instrukcja i schemat; potrzebuje PostgreSQL i konfiguracji wygenerowanej na serwerze |
 | `docs/INTELLIJ.md` | Import Maven, uruchamianie i miejsca w kodzie do pokazania prowadzącemu |
 | `docs/POSTGRESQL.md` | Gdzie są dane, pgAdmin/psql, diagram, przykładowe zapytania, backup |
 | `docs/VALIDATION_RESULTS.md` | Wyniki rzeczywiście wykonanych prób i ich ograniczenia |
@@ -54,7 +59,7 @@ Kod lokalny i testy TCP/TLS już istnieją. **Nie wykonano jeszcze rzeczywistego
 
 ## Dalsze modyfikacje i pokaz
 
-Pracuj na gałęzi od `main`, po `git pull`. Nie edytuj istniejących migracji V001–V003 w bazie, która je wykonała; kolejne zmiany schematu dostają nowy plik V004 itd. Po zmianie protokołu aktualizuj obie strony i `PROTOCOL.md`. Buduj sekwencyjnie bez Maven `-T`. Test obciążenia jest osobną świadomą czynnością na własnej bazie testowej.
+Pracuj na gałęzi od `main`, po `git pull`. Nie edytuj istniejących migracji V001–V004 w bazie, która je wykonała; kolejne zmiany schematu dostają nowy plik V005 itd. Po zmianie protokołu aktualizuj obie strony i `PROTOCOL.md`. Buduj sekwencyjnie bez Maven `-T`. Test obciążenia jest osobną świadomą czynnością na własnej bazie testowej.
 
 Publiczny link pozwala pobrać kod, ale nie przyznaje zapisu. Marcin może zrobić **Fork → własna gałąź → Pull Request**. Jeśli chcecie pracować bezpośrednio w jednym repozytorium, Piotr dodaje konto GitHub Marcina w **Settings → Collaborators** z uprawnieniem zapisu. W tej sesji nie wysyłano zaproszeń ani wiadomości do członków zespołu.
 

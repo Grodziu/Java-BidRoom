@@ -1,5 +1,6 @@
 package pl.edu.bidroom.server;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.*;
 import pl.edu.bidroom.common.*;
 import pl.edu.bidroom.common.Models.*;
@@ -27,10 +28,16 @@ class ServerIT {
     @BeforeEach void setup() throws Exception {
         String url=System.getenv("BIDROOM_TEST_DB_URL");assertNotNull(url,"Test integracyjny wymaga BIDROOM_TEST_DB_URL i prawdziwego PostgreSQL.");
         assertTrue(url.matches("jdbc:postgresql://[^/]+/bidroom_test"),"Dozwolona wyłącznie baza bidroom_test.");
-        config=new ServerConfig("local","127.0.0.1",0,url,System.getenv("BIDROOM_DB_USER"),System.getenv("BIDROOM_DB_PASSWORD"),4,16,8,false,null,null,System.getenv("BIDROOM_COMMAND_HMAC_SECRET"),Path.of(System.getenv("BIDROOM_TEST_DATA_DIR")),"admin_test",password);
+        config=new ServerConfig("local","127.0.0.1",0,url,System.getenv("BIDROOM_DB_USER"),System.getenv("BIDROOM_DB_PASSWORD"),4,16,8,false,null,null,System.getenv("BIDROOM_COMMAND_HMAC_SECRET"),Path.of(System.getenv("BIDROOM_TEST_DATA_DIR")),"admin_test",password,false);
         try(Database db=new Database(config)) {
             assertEquals("bidroom_test",db.read(c->Sql.one(c,"SELECT current_database()",r->r.getString(1))));
-            db.transaction(c->{Sql.update(c,"DROP TRIGGER IF EXISTS bidroom_test_failure ON auction_event");Sql.update(c,"TRUNCATE auction_photo,auction_report,diagnostic_log,security_audit,command_result,auction_event,bid,auction,app_user");return null;});
+            db.transaction(c->{
+                Sql.update(c,"DROP TRIGGER IF EXISTS bidroom_test_failure ON auction_event");
+                // Delete in foreign-key order to avoid rewriting table and index files at each setup.
+                for(String table:List.of("auction_win_ack","auction_photo","auction_report","diagnostic_log","security_audit",
+                    "command_result","auction_event","bid","auction","app_user")) Sql.update(c,"DELETE FROM "+table);
+                return null;
+            });
         }
         clock=new MutableClock();server=new ServerApp(config,clock);
     }
@@ -107,6 +114,56 @@ class ServerIT {
         assertEquals("INVALID_CREDENTIALS",connect().request("LOGIN",new Credentials("bidder",password)).error().code());
     }
     private record JsonNodeHolder(com.fasterxml.jackson.databind.JsonNode node) { }
+    @Test void accountOrderingIsNumericAndAppliedBeforePagination() throws Exception {
+        RpcConnection admin=connect();admin.request("LOGIN",new Credentials("admin_test",password)).checked();
+        List<User> created=new ArrayList<>();
+        for(int i=4;i>=1;i--) {
+            var input=new NewUser("order-"+i,"Konto "+i,password,"USER");
+            created.add(Json.read(admin.request("ADMIN_CREATE_USER",input).checked(),User.class));
+        }
+        var first=admin.request("ADMIN_LIST_USERS",Map.of("query","order-","pageSize",2)).checked();
+        var second=admin.request("ADMIN_LIST_USERS",Map.of("query","order-","pageSize",2,"offset",first.path("nextOffset").asInt())).checked();
+        assertTrue(first.path("hasMore").asBoolean());
+        assertFalse(second.path("hasMore").asBoolean());
+        assertEquals(created.subList(0,2).stream().map(User::id).toList(),accountIds(first));
+        assertEquals(created.subList(2,4).stream().map(User::id).toList(),accountIds(second));
+        var descending=admin.request("ADMIN_LIST_USERS",Map.of("query","order-","orderBy","ID","descending",true,"pageSize",2)).checked();
+        assertEquals(List.of(created.get(3).id(),created.get(2).id()),accountIds(descending));
+        var byLogin=admin.request("ADMIN_LIST_USERS",Map.of("query","order-","orderBy","LOGIN","pageSize",2)).checked();
+        assertEquals(accountIds(descending),accountIds(byLogin));
+        assertEquals("BAD_REQUEST",admin.request("ADMIN_LIST_USERS",Map.of("orderBy","unknown")).error().code());
+    }
+
+    private static List<Long> accountIds(JsonNode page) {
+        return page.path("items").valueStream().map(n->n.path("id").asLong()).toList();
+    }
+
+    @Test void logPagingUsesTimeOrderAndKeepsTheOriginalWindow() throws Exception {
+        RpcConnection admin=connect();admin.request("LOGIN",new Credentials("admin_test",password)).checked();
+        UUID auction=UUID.randomUUID();Instant base=clock.instant().minusSeconds(10);
+        addLog(auction,"earliest",base.plusSeconds(5),base);
+        addLog(auction,"middle",base.plusSeconds(2),base.plusSeconds(1));
+        addLog(auction,"latest",null,base.plusSeconds(2));
+        var first=admin.request("ADMIN_GET_LOGS",Map.of("auctionId",auction,"pageSize",1)).checked();
+        assertEquals("latest",first.path("items").get(0).path("message").asText());
+        assertTrue(first.path("hasMore").asBoolean());
+        advance(2);addLog(auction,"after page",base,clock.instant());
+        var next=admin.request("ADMIN_GET_LOGS",Map.of("auctionId",auction,"pageSize",1,
+            "offset",first.path("nextOffset").asInt(),"to",first.path("asOf").asText())).checked();
+        assertEquals("middle",next.path("items").get(0).path("message").asText());
+        var clientTime=admin.request("ADMIN_GET_LOGS",Map.of("auctionId",auction,"orderBy","CLIENT_OCCURRED_AT",
+            "descending",false,"to",first.path("asOf").asText())).checked();
+        assertEquals(List.of("middle","earliest","latest"),clientTime.path("items").valueStream().map(n->n.path("message").asText()).toList());
+        assertEquals("BAD_REQUEST",admin.request("ADMIN_GET_LOGS",Map.of("descending","false")).error().code());
+    }
+
+    private void addLog(UUID auction,String message,Instant clientTime,Instant receivedAt) throws Exception {
+        server.database().transaction(c->Sql.update(c,"""
+            INSERT INTO diagnostic_log(id,origin,origin_instance_id,event_id,client_occurred_at,received_at,level,event_type,auction_id,message)
+            VALUES (?,'SERVER',?,?,?,?, 'INFO','ORDER_TEST',?,?)
+            """,UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),clientTime,receivedAt,auction,message));
+    }
+
     @Test void reportAndClientLogsAreDurableAndDeduplicated() throws Exception {
         RpcConnection owner=user("owner"),bidder=user("bidder");Auction a=published(owner);advance(70);bidder.request("PLACE_BID",new PlaceBid(a.auctionId(),150)).checked();advance(51);
         eventually(()->{try{return get(owner,a.auctionId()).status()==Status.FINISHED;}catch(Exception e){return false;}});
@@ -200,7 +257,7 @@ class ServerIT {
             ServerConfig throughProxy = new ServerConfig(config.profile(),config.host(),config.port(),proxy.jdbcUrl(),
                 config.dbUser(),config.dbPassword(),config.poolSize(),config.maxClients(),config.maxAuctions(),
                 config.tls(),config.keyStore(),config.keyPassword(),config.hmacSecret(),config.dataDir(),
-                config.adminLogin(),config.adminPassword());
+                config.adminLogin(),config.adminPassword(),false);
             server = new ServerApp(throughProxy,clock);
             RpcConnection owner=user("owner"),bidder=user("bidder");Auction auction=published(owner);advance(70);
             UUID request=UUID.randomUUID();PlaceBid input=new PlaceBid(auction.auctionId(),100);
@@ -302,6 +359,181 @@ class ServerIT {
         for(var item:metrics.path("tasks").path("items")){assertTrue(item.path("threadId").asLong()>0);assertTrue(item.path("virtual").asBoolean());}
         advance(100);eventually(()->{try{return admin.request("ADMIN_SERVER_STATS",Map.of()).checked().path("tasks").path("roles").path("AUCTION").asInt()==0;}catch(Exception e){return false;}});
     }
+    @Test void demoAuctionsUseNormalPublicationAndKeepLiveOffersAcrossRestart() throws Exception {
+        server.close();
+        ServerConfig demoConfig = new ServerConfig(config.profile(),config.host(),config.port(),config.dbUrl(),
+            config.dbUser(),config.dbPassword(),config.poolSize(),config.maxClients(),config.maxAuctions(),
+            config.tls(),config.keyStore(),config.keyPassword(),config.hmacSecret(),config.dataDir(),
+            config.adminLogin(),config.adminPassword(),true);
+        server = new ServerApp(demoConfig,clock);
+        RpcConnection bidder = user("demo_bidder");
+        var active = bidder.request("LIST_AUCTIONS",Map.of("view","active")).checked().path("items");
+        var scheduled = bidder.request("LIST_AUCTIONS",Map.of("view","scheduled")).checked().path("items");
+        assertEquals(3,active.size());
+        assertEquals(3,scheduled.size());
+        Auction notebook = active.valueStream().map(n -> Json.read(n,Auction.class))
+            .filter(a -> a.title().startsWith("Notes A5")).findFirst().orElseThrow();
+        assertTrue(active.valueStream().anyMatch(n -> n.path("title").asText().contains("Klawiatura mechaniczna")));
+        assertTrue(notebook.ownerName().contains("Sklep Politechniki Krakowskiej"));
+        assertTrue(notebook.photoVersion()>0);
+        assertTrue(PhotoTransfer.download((op,payload) -> bidder.request(op,payload).checked(),notebook).length>1000);
+        assertEquals(6,server.auctions().liveCount());
+        bidder.request("PLACE_BID",new PlaceBid(notebook.auctionId(),notebook.startingPrice())).checked();
+        server.close();
+        server = new ServerApp(demoConfig,clock);
+        RpcConnection restored = connect();
+        restored.request("LOGIN",new Credentials("demo_bidder",password)).checked();
+        Auction retained = get(restored,notebook.auctionId());
+        assertEquals(notebook.endAt(),retained.endAt());
+        assertEquals(1,retained.bidCount());
+        assertEquals(6,server.auctions().liveCount());
+        assertEquals(6L,server.database().<Long>read(c -> Sql.one(c,
+            "SELECT count(*) FROM auction WHERE demo_product_key IS NOT NULL",r -> r.getLong(1))));
+
+        server.close();
+        clock.value.updateAndGet(t -> t.plusSeconds(241));
+        server = new ServerApp(demoConfig,clock);
+        RpcConnection later = connect();
+        later.request("LOGIN",new Credentials("demo_bidder",password)).checked();
+        assertEquals(Status.FINISHED,get(later,notebook.auctionId()).status());
+        assertEquals(6,server.auctions().liveCount());
+        assertEquals(7L,server.database().<Long>read(c -> Sql.one(c,
+            "SELECT count(*) FROM auction WHERE demo_product_key IS NOT NULL",r -> r.getLong(1))));
+    }
+
+    @Test void winIsPrivateAndSurvivesRestartUntilWinnerAcknowledgesIt() throws Exception {
+        RpcConnection owner = user("owner"), winner = user("winner"), other = user("observer");
+        BlockingQueue<Wire> events = new LinkedBlockingQueue<>();
+        RpcConnection observingWinner = new RpcConnection("127.0.0.1",server.port(),false,events::add);
+        sockets.add(observingWinner);
+        observingWinner.request("HELLO",Map.of()).checked();
+        observingWinner.request("LOGIN",new Credentials("winner",password)).checked();
+        Auction won = published(owner), cancelled = published(owner), empty = published(owner);
+        winner.request("PLACE_BID",new PlaceBid(won.auctionId(),100)).checked();
+        winner.request("PLACE_BID",new PlaceBid(cancelled.auctionId(),100)).checked();
+        RpcConnection admin = connect();
+        admin.request("LOGIN",new Credentials(config.adminLogin(),password)).checked();
+        admin.request("CANCEL_AUCTION",new Cancel(cancelled.auctionId(),"Test anulowania")).checked();
+        assertFalse(winner.request("GET_WIN_NOTICE",Map.of()).checked().has("win"));
+        advance(91);
+        Wire event;
+        do {
+            event = events.poll(3,TimeUnit.SECONDS);
+            assertNotNull(event,"Zalogowany zwycięzca powinien otrzymać sygnał bez subskrypcji aukcji");
+        } while (!"WIN_AVAILABLE".equals(event.eventType()));
+        assertEquals(Status.FINISHED,get(winner,won.auctionId()).status());
+        assertFalse(other.request("GET_WIN_NOTICE",Map.of()).checked().has("win"));
+        other.request("ACK_WIN_NOTICE",Map.of("auctionId",won.auctionId())).checked();
+
+        server.close();
+        server = new ServerApp(config,clock);
+        RpcConnection restored = connect();
+        restored.request("LOGIN",new Credentials("winner",password)).checked();
+        WinNotice notice = Json.read(restored.request("GET_WIN_NOTICE",Map.of()).checked().path("win"),WinNotice.class);
+        assertEquals(won.auctionId(),notice.auctionId());
+        assertEquals(100L,notice.amount());
+        assertEquals(Status.FINISHED,get(restored,empty.auctionId()).status());
+        for (int i=0;i<2;i++) restored.request("ACK_WIN_NOTICE",Map.of("auctionId",won.auctionId())).checked();
+        assertFalse(restored.request("GET_WIN_NOTICE",Map.of()).checked().has("win"));
+    }
+
+    @Test void outbidWatchersSortingStatsAndAuditWorkTogether() throws Exception {
+        RpcConnection owner=user("owner");
+        BlockingQueue<Wire> bidder1Events=new LinkedBlockingQueue<>();
+        RpcConnection bidder1=new RpcConnection("127.0.0.1",server.port(),false,bidder1Events::add);
+        sockets.add(bidder1);
+        bidder1.request("HELLO",Map.of()).checked();
+        bidder1.request("REGISTER",new Registration("bidder1","Pierwszy licytujący",password)).checked();
+        bidder1.request("LOGIN",new Credentials("bidder1",password)).checked();
+        RpcConnection bidder2=user("bidder2");
+
+        Auction shortAuction=published(owner);
+        Auction longDraft=Json.read(owner.request("CREATE_DRAFT",new Draft(null,0,"Długa aukcja","","ELECTRONICS",200,20,null,600)).checked(),Auction.class);
+        longDraft=photo(owner,longDraft);
+        Auction longAuction=Json.read(owner.request("PUBLISH_AUCTION",new Publish(longDraft.auctionId(),longDraft.version())).checked(),Auction.class);
+
+        bidder1.request("SUBSCRIBE_AUCTION",Map.of("auctionId",shortAuction.auctionId())).checked();
+        bidder2.request("SUBSCRIBE_AUCTION",Map.of("auctionId",shortAuction.auctionId())).checked();
+        boolean sawTwoWatchers=false;
+        long watchDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while(!sawTwoWatchers&&System.nanoTime()<watchDeadline) {
+            Wire ev=bidder1Events.poll(200,TimeUnit.MILLISECONDS);
+            if(ev!=null&&"AUCTION_WATCHERS".equals(ev.eventType())&&ev.payload().path("count").asInt()==2) sawTwoWatchers=true;
+        }
+        assertTrue(sawTwoWatchers,"Obserwator powinien otrzymać licznik 2 oglądających");
+
+        bidder1.request("PLACE_BID",new PlaceBid(shortAuction.auctionId(),100)).checked();
+        bidder2.request("PLACE_BID",new PlaceBid(shortAuction.auctionId(),120)).checked();
+        Wire outbid=null;
+        long outbidDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while(outbid==null&&System.nanoTime()<outbidDeadline) {
+            Wire ev=bidder1Events.poll(200,TimeUnit.MILLISECONDS);
+            if(ev!=null&&"OUTBID".equals(ev.eventType())) outbid=ev;
+        }
+        assertNotNull(outbid,"Poprzedni lider powinien otrzymać zdarzenie OUTBID");
+        assertEquals(120L,outbid.payload().path("amount").asLong());
+
+        var byEnding=bidder1.request("LIST_AUCTIONS",Map.of("view","active","sort","ENDING_SOON")).checked().path("items");
+        assertEquals(shortAuction.auctionId().toString(),byEnding.get(0).path("auctionId").asText());
+        var byPrice=bidder1.request("LIST_AUCTIONS",Map.of("view","active","sort","HIGHEST_PRICE")).checked().path("items");
+        assertEquals(longAuction.auctionId().toString(),byPrice.get(0).path("auctionId").asText());
+        var bidding=bidder1.request("LIST_AUCTIONS",Map.of("view","bidding")).checked().path("items");
+        assertEquals(1,bidding.size());
+        assertEquals("BAD_REQUEST",bidder1.request("LIST_AUCTIONS",Map.of("view","active","sort","INVALID")).error().code());
+
+        var stats1=bidder1.request("GET_USER_STATS",Map.of()).checked();
+        assertEquals(0L,stats1.path("activeLeading").asLong());
+        assertEquals(1L,stats1.path("activeOutbid").asLong());
+        assertEquals(1L,stats1.path("totalBids").asLong());
+
+        assertEquals("FORBIDDEN",bidder1.request("LIST_AUCTIONS",Map.of("view","admin_all")).error().code());
+        assertEquals("FORBIDDEN",bidder1.request("ADMIN_GET_AUDIT",Map.of()).error().code());
+        RpcConnection admin=connect();admin.request("LOGIN",new Credentials("admin_test",password)).checked();
+        assertTrue(admin.request("LIST_AUCTIONS",Map.of("view","admin_all")).checked().path("items").size()>=2);
+        assertTrue(admin.request("ADMIN_GET_AUDIT",Map.of("source","AUCTION")).checked().path("items").size()>=2);
+
+        advance(95);
+        eventually(()->{try{return get(owner,shortAuction.auctionId()).status()==Status.FINISHED;}catch(Exception e){return false;}});
+        var wonBy2=bidder2.request("LIST_AUCTIONS",Map.of("view","won")).checked().path("items");
+        assertEquals(1,wonBy2.size());
+        assertEquals(shortAuction.auctionId().toString(),wonBy2.get(0).path("auctionId").asText());
+        assertEquals(0,bidder1.request("LIST_AUCTIONS",Map.of("view","won")).checked().path("items").size());
+        var outcomeBeforeAck=owner.request("GET_AUCTION_OUTCOME",Map.of("auctionId",shortAuction.auctionId())).checked();
+        assertEquals(2L,outcomeBeforeAck.path("uniqueBidders").asLong());
+        assertTrue(outcomeBeforeAck.path("winnerAcknowledgedAt").isNull());
+        assertEquals(1,bidder2.request("LIST_AUCTIONS",Map.of("view","won_unacked")).checked().path("items").size());
+        assertEquals(0,bidder2.request("LIST_AUCTIONS",Map.of("view","won_acked")).checked().path("items").size());
+        assertEquals("BAD_REQUEST",bidder2.request("LIST_AUCTIONS",Map.of("view","nonexistent")).error().code());
+        bidder2.request("ACK_WIN_NOTICE",Map.of("auctionId",shortAuction.auctionId())).checked();
+        var outcomeAfterAck=owner.request("GET_AUCTION_OUTCOME",Map.of("auctionId",shortAuction.auctionId())).checked();
+        assertFalse(outcomeAfterAck.path("winnerAcknowledgedAt").isNull());
+        assertEquals(0,bidder2.request("LIST_AUCTIONS",Map.of("view","won_unacked")).checked().path("items").size());
+        assertEquals(1,bidder2.request("LIST_AUCTIONS",Map.of("view","won_acked")).checked().path("items").size());
+    }
+
+    @Test void adminCanSimulateConcurrentBidRaceSafely() throws Exception {
+        RpcConnection owner=user("owner"),admin=connect();
+        admin.request("LOGIN",new Credentials("admin_test",password)).checked();
+        Auction a=published(owner);
+        assertEquals("FORBIDDEN",owner.request("ADMIN_SIMULATE_RACE",Map.of("auctionId",a.auctionId())).error().code());
+
+        var race=admin.request("ADMIN_SIMULATE_RACE",Map.of("auctionId",a.auctionId())).checked();
+        assertEquals(1L,race.path("acceptedCount").asLong());
+        assertEquals(1L,race.path("rejectedCount").asLong());
+        assertEquals(100L,race.path("contestedAmount").asLong());
+        assertEquals(2,race.path("threads").size());
+        var codes=race.path("threads").valueStream().map(t->t.path("code").asText()).toList();
+        assertTrue(codes.contains("ACCEPTED"));
+        assertTrue(codes.contains("BID_TOO_LOW"));
+        Auction after=get(owner,a.auctionId());
+        assertEquals(1L,after.bidCount());
+        assertEquals(100L,after.currentPrice());
+
+        advance(100);
+        eventually(()->{try{return get(owner,a.auctionId()).status()==Status.FINISHED;}catch(Exception e){return false;}});
+        assertEquals("AUCTION_NOT_ACTIVE",admin.request("ADMIN_SIMULATE_RACE",Map.of("auctionId",a.auctionId())).error().code());
+    }
+
     @Test void logoutAndIdleExpiryInvalidateTokens() throws Exception {
         RpcConnection first=user("bidder"),other=connect();String token=first.request("LOGIN",new Credentials("bidder",password)).checked().path("token").asText();
         other.request("SESSION_RESUME",Map.of("token",token)).checked();first.request("LOGOUT",Map.of()).checked();assertEquals("SESSION_EXPIRED",other.request("LIST_AUCTIONS",Map.of()).error().code());

@@ -1,4 +1,4 @@
-# Uruchomienie BidRoom 1.1.1
+# Uruchomienie BidRoom 1.4.0
 
 Projekt działa na Windows x64 z Java 21 i PostgreSQL 17. Interfejs to JavaFX 21. Laptop używa lokalnego PostgreSQL bez Dockera; aktywne dane, narzędzia i sekrety znajdują się pod `%USERPROFILE%\BidRoomData`, poza OneDrive. Nie zmieniamy globalnego PATH ani istniejących instalacji Javy i PostgreSQL.
 
@@ -24,12 +24,18 @@ W PowerShell, w katalogu projektu:
 
 Na przygotowanym laptopie uruchom **`1-Start-serwera.cmd`**, a po komunikacie **SERWER GOTOWY** — **`2-Start-klienta.cmd`**. Pierwszy plik uruchamia bazę i sam serwer. Drugi sprawdza odpowiedź protokołu BidRoom i dopiero wtedy otwiera klienta. Dotychczasowy **`BidRoom.cmd`** zachowuje skrót do wszystkich trzech kroków naraz. Po zamknięciu okna użyj **`Stop-BidRoom.cmd`**, aby zatrzymać własne usługi i zwolnić pamięć. Pliki CMD używają Windows PowerShell z `RemoteSigned` wyłącznie w uruchomionym procesie; nie zmieniają globalnych zasad.
 
+Jeśli używasz lokalnego instalatora 1.4.0, po komunikacie **SERWER GOTOWY** otwórz zainstalowany skrót **BidRoom**. `1-Start-serwera.cmd` sprawdza wersję uruchomionego serwera i automatycznie podmienia starszą instancję na 1.4.0. Wydanie używa istniejącego schematu V004.
+
 ```powershell
 ./scripts/start-server.ps1
 ./scripts/start-client.ps1
 ```
 
 Domyślny port aplikacji to **5001**. Port proponowany w pakiecie startowym, 5000, był blokowany przez Windows. Serwer nasłuchuje wyłącznie na loopback. Klient łączy się automatycznie; formularz adresu i portu nie jest potrzebny.
+
+Po starcie lokalny serwer dodaje do katalogu sześć przykładowych ofert w wirtualnych punktach (4 pozycje ze sklepu PK + 2 przykładowe przedmioty społecznościowe: klawiatura mechaniczna 75% i słuchawki bezprzewodowe ANC), o ile pozwala limit aukcji. Bluza, notes i klawiatura startują od razu (gotowe m.in. do podglądu w Arenie 2–4). Torba, słuchawki i kubek są zaplanowane odpowiednio 3, 5 i 10 minut od startu serwera. Notes trwa 4 minuty i nadaje się do szybkiego pokazu wygranej. Restart zachowuje oferty i terminy trwających pozycji. Wznowienie kompletu po zakończeniu pokazowej aukcji tworzy nową pozycję z nowym numerem.
+
+Ustawienie środowiskowe `BIDROOM_DEMO_AUCTIONS=false` wyłącza tworzenie nowych aukcji pokazowych. W profilu `production` można jawnie włączyć je przez `BIDROOM_DEMO_AUCTIONS=true`. Trwające aukcje, także demonstracyjne, przechodzą zwykły cykl życia.
 
 Zarejestruj własne konto w aplikacji. Login: 3–32 znaki ASCII, hasło: 12–128 znaków. Administrator `administrator` powstaje jednorazowo z losowym hasłem zapisanym lokalnie w `server-secrets.json`; skrypty nie wypisują tego hasła. Administrator może tworzyć konta i blokować użytkowników. Nie istnieje fabryczne hasło. Przy kopiowaniu z JSON skopiuj pełną wartość bez cudzysłowów, także końcowy znak `=`, jeśli występuje. Sprawdzone konto administratora jest aktywne. Przycisk „Pokaż hasło” pomaga zauważyć błędne wklejenie.
 
@@ -58,7 +64,7 @@ Powyższe bezpośrednie polecenia PS1 wykonano również w PowerShell 7. W nowym
 
 Pierwsze polecenie uruchamia szybkie testy jednostkowe. Drugie wymaga działającego PostgreSQL i używa **wyłącznie `bidroom_test`**; usuwa z niej dane testów, sprawdza wyścigi, restart, rollback i TLS. Brak środowiska oznacza niezaliczony test, nie sukces ani zamianę bazy na H2.
 
-`test-gui.ps1` wymaga działającego lokalnego serwera i wcześniejszego `package`. Tworzy syntetyczne konta i aukcje w bazie developerskiej, uruchamia rzeczywiste JavaFX, klika kontrolki przez test JavaFX, sprawdza ofertę/podwójne kliknięcie/reconnect/wynik/eksport/formularz publikacji i zapisuje zrzuty w `docs/screenshots`. Czeka na prawdziwy koniec aukcji. Nie jest częścią każdego builda.
+`test-gui.ps1` wymaga uruchomionego PostgreSQL i wcześniejszego `package`. Uruchamia osobny serwer i jednorazową bazę z syntetycznymi kontami. Weryfikuje katalog, licytację, powiadomienie o wygranej, strony historii ofert, sortowanie kont i wątków oraz walidację i zapis konta. Zrzuty zapisuje w `tmp/screenshots-1.4.0`.
 
 `test-layout.ps1` uruchamia kolejno trzy procesy JavaFX ze skalą wymuszoną wyłącznie dla danego procesu (100%, 125%, 150%) i obszarem odpowiadającym ekranowi 1366×768. Zapisuje sceny i rzeczywisty odczyt skali. Nie zmienia ustawień ekranu Windows; nie zastępuje sprawdzenia przechodzenia między monitorami o różnych DPI.
 
@@ -83,7 +89,7 @@ Pomiar jest osobnym poleceniem: 10 klientów bez GUI, trzy aukcje, 30 s, najwyż
 ./scripts/restore-test-db.ps1 -Backup 'pełna ścieżka do własnej kopii.dump'
 ```
 
-Instalator `dist/BidRoom-1.1.1.exe` zawiera runtime, JavaFX i biblioteki klienta. Jest instalacją dla bieżącego użytkownika, ze skrótem i deinstalacją; domyślnie pliki programu trafiają do `%LOCALAPPDATA%/BidRoomApp`, oddzielnie od danych `%LOCALAPPDATA%/BidRoom/client`. Wersja lokalna wskazuje 127.0.0.1:5001; sama instalacja nie uruchamia serwera i nie udostępnia aplikacji przez Internet. Nie wymaga systemowej Javy na komputerze klienta. Build instalatora sam pobiera WiX 3.14.1 do katalogu narzędzi BidRoom.
+Instalator `dist/BidRoom-1.4.0.exe` zawiera runtime, JavaFX i biblioteki klienta. Jest instalacją dla bieżącego użytkownika, ze skrótem i deinstalacją; domyślnie pliki programu trafiają do `%LOCALAPPDATA%/BidRoomApp`, oddzielnie od danych `%LOCALAPPDATA%/BidRoom/client`. Wersja lokalna wskazuje 127.0.0.1:5001; sama instalacja nie uruchamia serwera i nie udostępnia aplikacji przez Internet. Nie wymaga systemowej Javy na komputerze klienta. Build instalatora sam pobiera WiX 3.14.1 do katalogu narzędzi BidRoom.
 
 Backup trafia domyślnie poza repozytorium. Odtwarzanie tworzy **nową `bidroom_restore_test`** i odmawia nadpisania już istniejącej bazy. Nie dotyka developerskiej. Kopia zawiera konta i logi, dlatego pozostaje prywatna.
 
@@ -115,4 +121,4 @@ To przykład argumentu, a nie istniejący adres usługi. Profil publiczny nie po
 
 Wersja 1.1 aktualizuje protokół do v2 i numery kont do `BIGINT`. Zachowuje konta, hasła, aukcje, oferty oraz zapisane wyniki poleceń. Stary klient 1.0 wymaga aktualizacji wraz z serwerem. Nie trzeba zakładać kont ponownie. Przed aktualizacją wykonaj kopię, zamknij stare klienty, zatrzymaj serwer, zbuduj nową wersję i uruchom `BidRoom.cmd`; Flyway wykona migracje.
 
-Do pokazów z różnych sieci wybieramy osobny VPS. [Instrukcja wdrożenia](DEPLOYMENT.md) wyjaśnia pakiet serwera, TLS, adres w instalatorze i odbiór dwóch sieci. Lokalny `dist/BidRoom-1.1.1.exe` wskazuje `127.0.0.1`; nie wysyłaj go jako działającego klienta internetowego. Dla uczestników trzeba zbudować profil publiczny z prawdziwym adresem VPS. Wysyła się cały instalator z `dist`, a nie pojedynczy plik programu wyjęty z katalogu instalacji.
+Do pokazów z różnych sieci wybieramy osobny VPS. [Instrukcja wdrożenia](DEPLOYMENT.md) wyjaśnia pakiet serwera, TLS, adres w instalatorze i odbiór dwóch sieci. Lokalny `dist/BidRoom-1.3.0.exe` wskazuje `127.0.0.1`; nie wysyłaj go jako działającego klienta internetowego. Dla uczestników trzeba zbudować profil publiczny z prawdziwym adresem VPS. Wysyła się cały instalator z `dist`, a nie pojedynczy plik programu wyjęty z katalogu instalacji.

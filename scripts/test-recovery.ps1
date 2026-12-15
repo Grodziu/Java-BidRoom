@@ -1,7 +1,7 @@
 ﻿. "$PSScriptRoot/env.ps1"
 $directory=Join-Path $BidRoomHome ('recovery-test/'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $directory | Out-Null
-$classpath=(Join-Path $ProjectRoot 'loadtest/target/loadtest-1.1.1.jar')+';'+(Join-Path $ProjectRoot 'loadtest/target/lib/*')
+$classpath=(Join-Path $ProjectRoot 'loadtest/target/loadtest-1.4.0.jar')+';'+(Join-Path $ProjectRoot 'loadtest/target/lib/*')
 $output=Join-Path $ProjectRoot 'docs/validation/database-recovery.json'
 $arguments='-Xmx128m -cp "'+$classpath+'" pl.edu.bidroom.loadtest.RecoveryCheck "'+$directory+'" "'+$output+'"'
 $driver=Start-Process -FilePath "$env:JAVA_HOME/bin/java.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $directory 'driver.log') -RedirectStandardError (Join-Path $directory 'driver-error.log')

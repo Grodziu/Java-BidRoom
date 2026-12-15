@@ -9,6 +9,14 @@ import javafx.scene.shape.*;
 
 final class Visuals {
     static final String[] COLORS={"#007EB5","#65A524","#EB8A18","#8A3E90","#D42B78","#009A98"};
+    static String categoryStyle(String category) {
+        return switch(category) {
+            case "ELECTRONICS" -> "accent-cyan";
+            case "BOOKS" -> "accent-lime";
+            case "ACCESSORIES" -> "accent-pink";
+            default -> "accent-amber";
+        };
+    }
     static Node avatar(Long id,double size) {
         String color=COLORS[Math.floorMod(id==null?0:id.intValue(),COLORS.length)];
         Circle circle=new Circle(size/2,Color.web(color));SVGPath person=new SVGPath();person.setContent("M12,3 A4,4 0 1 0 12,11 A4,4 0 1 0 12,3 M3,21 C3,11 21,11 21,21 Z");person.setFill(Color.WHITE);person.setScaleX(size/32);person.setScaleY(size/32);

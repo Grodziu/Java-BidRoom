@@ -24,8 +24,16 @@ if(Test-Path -LiteralPath $serverIdFile) {
         $running=$information.CommandLine.Contains($env:BIDROOM_DATA_DIR)
     }
 }
+if($running) {
+    try { & "$PSScriptRoot/assert-server.ps1" -ExpectedVersion '1.4.0' }
+    catch {
+        Write-Output 'Wykryto starsza wersje serwera BidRoom — restartuje do wersji 1.4.0...'
+        & "$PSScriptRoot/stop-server.ps1"
+        $running=$false
+    }
+}
 if(!$running){& "$PSScriptRoot/start-server.ps1"}
-& "$PSScriptRoot/assert-server.ps1"
-Write-Output 'SERWER GOTOWY. PostgreSQL i serwer BidRoom dzialaja. Mozesz teraz uruchomic 2-Start-klienta.cmd.'
+& "$PSScriptRoot/assert-server.ps1" -ExpectedVersion '1.4.0'
+Write-Output 'SERWER GOTOWY (1.4.0). PostgreSQL i serwer BidRoom dzialaja. Mozesz teraz uruchomic 2-Start-klienta.cmd.'
 if($Action -eq 'Server'){return}
 & "$PSScriptRoot/start-client.ps1"

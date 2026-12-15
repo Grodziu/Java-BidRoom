@@ -1,35 +1,46 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <?import javafx.scene.control.*?>
+<?import javafx.scene.image.*?>
 <?import javafx.scene.layout.*?>
-<?import pl.edu.bidroom.client.ui.BrandArtwork?>
-<BorderPane xmlns:fx="http://javafx.com/fxml/1" fx:controller="pl.edu.bidroom.client.ui.MainController" fx:id="root" styleClass="app-root">
-  <left><ScrollPane fx:id="sidebarPane" fitToWidth="true" hbarPolicy="NEVER" minWidth="210" prefWidth="210" maxWidth="210" styleClass="sidebar-scroll"><content><VBox fx:id="sidebar" spacing="8" styleClass="sidebar">
+<StackPane xmlns:fx="http://javafx.com/fxml/1" fx:controller="pl.edu.bidroom.client.ui.MainController" fx:id="root" styleClass="app-root">
+<BorderPane>
+  <left><ScrollPane fx:id="sidebarPane" fitToWidth="true" hbarPolicy="NEVER" minWidth="192" prefWidth="192" maxWidth="192" styleClass="sidebar-scroll"><content><VBox fx:id="sidebar" spacing="6" styleClass="sidebar">
     <Label text="BidRoom" styleClass="brand"/>
-    <Label text="PRZESTRZEŃ AUKCJI" styleClass="eyebrow-light"/>
-    <Region prefHeight="8"/>
-    <Button text="Aukcje" onAction="#activeCatalog" maxWidth="Infinity" styleClass="nav"/>
-    <Button text="Zaplanowane" onAction="#scheduledCatalog" maxWidth="Infinity" styleClass="nav,nav-scheduled"/>
-    <Button text="Moje aukcje" onAction="#myCatalog" maxWidth="Infinity" styleClass="nav,nav-mine"/>
-    <Button text="Historia" onAction="#historyCatalog" maxWidth="Infinity" styleClass="nav,nav-history"/>
-    <Button fx:id="adminNav" text="Administracja" onAction="#administration" maxWidth="Infinity" styleClass="nav,nav-admin"/>
+    <Region prefHeight="14"/>
+    <Button fx:id="activeNav" text="Aukcje" onAction="#activeCatalog" maxWidth="Infinity" styleClass="nav,accent-cyan"/>
+    <Button fx:id="arenaNav" text="Arena (2–4)" onAction="#arenaView" maxWidth="Infinity" styleClass="nav,accent-mint"/>
+    <Button fx:id="scheduledNav" text="Zaplanowane" onAction="#scheduledCatalog" maxWidth="Infinity" styleClass="nav,accent-lime"/>
+    <Button fx:id="biddingNav" text="Licytowane" onAction="#biddingCatalog" maxWidth="Infinity" styleClass="nav,accent-mint"/>
+    <Button fx:id="wonNav" text="Wygrane" onAction="#wonCatalog" maxWidth="Infinity" styleClass="nav,accent-lime"/>
+    <Button fx:id="mineNav" text="Moje aukcje" onAction="#myCatalog" maxWidth="Infinity" styleClass="nav,accent-amber"/>
+    <Button fx:id="historyNav" text="Historia" onAction="#historyCatalog" maxWidth="Infinity" styleClass="nav,accent-violet"/>
+    <Button fx:id="adminNav" text="Administracja" onAction="#administration" maxWidth="Infinity" styleClass="nav,accent-pink"/>
     <Region VBox.vgrow="ALWAYS"/>
-    <BrandArtwork prefHeight="90" minHeight="70" maxHeight="90"/>
-    <Label text="Projekt studencki" styleClass="sidebar-note"/>
-    <Label text="Politechnika Krakowska" wrapText="true" styleClass="sidebar-note"/>
+    <VBox spacing="6" styleClass="sidebar-prefs">
+      <ToggleButton fx:id="themeToggle" text="Motyw: Jasny PK" maxWidth="Infinity" styleClass="sidebar-util"/>
+      <ToggleButton fx:id="soundToggle" text="Dźwięki: Wył." maxWidth="Infinity" styleClass="sidebar-util"/>
+    </VBox>
+    <HBox spacing="9" alignment="CENTER_LEFT" styleClass="sidebar-footer">
+      <StackPane styleClass="institution-mark"><ImageView fitWidth="26" fitHeight="26" preserveRatio="true">
+        <image><Image url="@assets/pk-symbol.png"/></image>
+      </ImageView></StackPane>
+      <VBox spacing="2">
+        <Label text="Politechnika Krakowska" wrapText="true" styleClass="sidebar-institution"/>
+        <Label text="Projekt studencki" styleClass="sidebar-note"/>
+      </VBox>
+    </HBox>
   </VBox></content></ScrollPane></left>
-  <top><VBox styleClass="topbar" spacing="10"><Region prefHeight="5" minHeight="5" styleClass="spectrum"/><HBox alignment="CENTER_LEFT" spacing="18">
-    <VBox spacing="6" HBox.hgrow="ALWAYS" minWidth="180">
-      <Label fx:id="screenTitle" text="Witaj w BidRoom" wrapText="true" styleClass="screen-title"/>
-      <Label fx:id="message" text=" " wrapText="true" minHeight="18" styleClass="notice"/>
-    </VBox>
-    <VBox alignment="CENTER_RIGHT" spacing="6" minWidth="220">
-      <Label fx:id="userName" maxWidth="300"/>
-      <HBox alignment="CENTER_RIGHT" spacing="10">
-        <Label fx:id="connectionLabel" text="Łączenie…" wrapText="true" maxWidth="230" minWidth="90" styleClass="connection"/>
-        <Button fx:id="retryButton" text="Ponów" onAction="#retry" styleClass="secondary" minWidth="76"/>
-        <Button fx:id="logoutButton" text="Wyloguj" onAction="#logout" styleClass="secondary" minWidth="85"/>
-      </HBox>
-    </VBox>
-  </HBox></VBox></top>
+  <top><VBox styleClass="topbar" spacing="9">
+    <HBox alignment="CENTER_LEFT" spacing="12">
+      <Label fx:id="screenTitle" text="Witaj w BidRoom" minWidth="120" wrapText="true" styleClass="screen-title"/>
+      <Region HBox.hgrow="ALWAYS" minWidth="0"/>
+      <Label fx:id="userName" maxWidth="188" minWidth="36" styleClass="account-name"/>
+      <Label fx:id="connectionLabel" text="Łączenie…" styleClass="connection"/>
+      <Button fx:id="retryButton" text="Ponów" onAction="#retry" styleClass="secondary,header-button"/>
+      <Button fx:id="logoutButton" text="Wyloguj" onAction="#logout" styleClass="secondary,header-button"/>
+    </HBox>
+    <Label fx:id="message" wrapText="true" styleClass="notice"/>
+  </VBox></top>
   <center><ScrollPane fx:id="scroll" fitToWidth="true" pannable="false" hbarPolicy="NEVER" styleClass="content-scroll"><content><VBox fx:id="content" spacing="20" styleClass="content"/></content></ScrollPane></center>
 </BorderPane>
+</StackPane>

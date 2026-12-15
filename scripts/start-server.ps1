@@ -1,7 +1,7 @@
 ﻿param([switch]$Foreground)
 . "$PSScriptRoot/env.ps1"
 Import-BidRoomSecrets
-$jar = Join-Path $ProjectRoot 'server/target/server-1.1.1.jar'
+$jar = Join-Path $ProjectRoot 'server/target/server-1.4.0.jar'
 if (!(Test-Path -LiteralPath $jar)) { throw 'Najpierw wykonaj ./mvnw.cmd package.' }
 $argsList = @('-Xms64m','-Xmx256m','-Dfile.encoding=UTF-8','-jar',$jar)
 if ($Foreground) { & "$env:JAVA_HOME/bin/java.exe" @argsList; exit $LASTEXITCODE }
@@ -9,7 +9,14 @@ New-Item -ItemType Directory -Force -Path $env:BIDROOM_DATA_DIR | Out-Null
 $pidFile = Join-Path $env:BIDROOM_DATA_DIR 'server.pid'
 if (Test-Path -LiteralPath $pidFile) {
     $existingId = [int](Get-Content -LiteralPath $pidFile)
-    if (Get-Process -Id $existingId -ErrorAction SilentlyContinue) { throw 'Zapisany proces serwera nadal działa. Użyj stop-server.ps1.' }
+    $existingProc = Get-Process -Id $existingId -ErrorAction SilentlyContinue
+    if ($existingProc -and $existingProc.ProcessName -eq 'java') {
+        $info = Get-CimInstance Win32_Process -Filter "ProcessId=$existingId" -ErrorAction SilentlyContinue
+        if ($info -and $info.CommandLine -and $info.CommandLine.Contains($env:BIDROOM_DATA_DIR)) {
+            throw 'Zapisany proces serwera nadal działa. Użyj stop-server.ps1.'
+        }
+    }
+    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
 }
 $arguments = '-Xms64m -Xmx256m -Dfile.encoding=UTF-8 -jar "' + $jar + '"'
 $runtimeJar=Join-Path $env:BIDROOM_DATA_DIR ('server-'+[Guid]::NewGuid().ToString('N')+'.jar')

@@ -7,7 +7,7 @@ host=${1:-}
 command -v docker >/dev/null && docker compose version >/dev/null
 command -v openssl >/dev/null && command -v certbot >/dev/null
 project=$(cd "$(dirname "$0")/.." && pwd)
-[[ -f "$project/server/target/server-1.1.1.jar" ]] || { echo 'Brak zbudowanego server-1.1.1.jar.' >&2; exit 1; }
+[[ -f "$project/server/target/server-1.4.0.jar" ]] || { echo 'Brak zbudowanego server-1.4.0.jar.' >&2; exit 1; }
 install -d -m 700 /etc/bidroom /var/backups/bidroom
 install -d -m 755 /etc/bidroom/tls
 config=/etc/bidroom/server.env

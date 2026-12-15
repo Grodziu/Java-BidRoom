@@ -1,6 +1,6 @@
 # PostgreSQL i trwałość danych
 
-Model jest wdrożony przez migracje V001–V003 w `server/src/main/resources/db/migration/`. [Schemat graficzny](database-schema.svg) i [opis relacji](DATABASE_SCHEMA.md) odpowiadają wersji 1.1. Wyłącznie moduł serwera ma sterownik PostgreSQL i dane dostępu. Flyway utrzymuje dodatkowo własną tabelę historii migracji.
+Model jest wdrożony przez migracje V001–V004 w `server/src/main/resources/db/migration/`. [Schemat graficzny](database-schema.svg) i [opis relacji](DATABASE_SCHEMA.md) odpowiadają wersji 1.2. Wyłącznie moduł serwera ma sterownik PostgreSQL i dane dostępu. Flyway utrzymuje dodatkowo własną tabelę historii migracji.
 
 ## Zasady
 
@@ -15,10 +15,11 @@ Model jest wdrożony przez migracje V001–V003 w `server/src/main/resources/db/
 
 | Tabela | Kluczowe kolumny i ograniczenia |
 |---|---|
-| `app_user` | `id`, `login_normalized UNIQUE`, `display_name`, `password_hash`, `password_salt`, `password_algorithm`, `password_iterations`, `role`, `enabled`, `created_at`, `updated_at`; role USER/ADMIN, bez usuwania historii. |
-| `auction` | `id`, `owner_id FK`, `title`, `description`, `category`, `status`, `starting_price`, `min_increment`, `start_at`, `initial_end_at`, `end_at`, `duration_seconds`, `current_price NULL`, `leader_id NULL FK`, `bid_count`, `version`, `published_at NULL`, `finished_at NULL`, `cancel_reason NULL`, `created_at`, `updated_at`. |
+| `app_user` | `id`, `login_normalized UNIQUE`, `display_name`, `password_hash`, `password_salt`, `password_algorithm`, `password_iterations`, `role`, `enabled`, `created_at`, `updated_at`; role USER/ADMIN. Flaga `demo_seller` identyfikuje wystawcę systemowego bez możliwości zalogowania. |
+| `auction` | `id`, `owner_id FK`, `title`, `description`, `category`, `status`, `starting_price`, `min_increment`, `start_at`, `initial_end_at`, `end_at`, `duration_seconds`, `current_price NULL`, `leader_id NULL FK`, `bid_count`, `version`, `published_at NULL`, `finished_at NULL`, `cancel_reason NULL`, `created_at`, `updated_at`. Opcjonalny `demo_product_key` ma indeks unikatowy dla stanów ACTIVE i SCHEDULED. |
 | `auction_photo` | `auction_id PK/FK`, `version`, `content BYTEA` do 2 MiB, `sha256`, `width`, `height`, `created_at`. Obraz znajduje się na serwerze w PostgreSQL, razem z kopią bazy. |
 | `auction_report` | `auction_id PK/FK`, `filename UNIQUE`, `sha256`, `bytes`, `generated_at`. Pliki są trwałe w `reports/` na serwerze, odtwarzane automatycznie po utracie. |
+| `auction_win_ack` | `auction_id PK/FK`, `acknowledged_at`. Rekord oznacza potwierdzenie komunikatu przez zwycięzcę. Wynik pochodzi z zakończonej aukcji. |
 | `bid` | `id`, `auction_id FK`, `bidder_id FK`, `sequence_no`, `amount`, `accepted_at`, `command_request_id`; UNIQUE `(auction_id, sequence_no)`, UNIQUE `(bidder_id, command_request_id)`, dodatnia kwota. |
 | `auction_event` | `id`, `auction_id FK`, `auction_version`, `event_type`, `actor_id NULL FK`, `occurred_at`, `details JSONB`; publikacja/start/oferta/przedłużenie/zakończenie/anulowanie. UNIQUE `(auction_id, auction_version, event_type)` przy najwyżej jednym takim typie na zmianę. |
 | `command_result` | `user_id FK`, `request_id`, `operation`, `input_digest`, `result JSONB`, `created_at`; PK `(user_id, request_id)`, wynik bez sekretów i z utrwalonym czasem decyzji. |

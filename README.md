@@ -13,7 +13,7 @@ Autorzy: **Piotr Grodny, Marcin Gurdziel, Oliwia Jarosz**. „Programowanie w j�
 
 Jeżeli pobrany ZIP/skrypt jest zablokowany przez Windows, użyj Właściwości → Odblokuj dla pobranego ZIP **przed** wypakowaniem; alternatywnie użyj `git clone`. Nie trzeba zmieniać globalnej polityki PowerShell ani wyłączać zapory.
 
-Gotowy instalator klienta oraz pakiet serwera: **[wydania GitHub](https://github.com/Grodziu/Java-projects/releases)**. Wersja **1.1.1** jest wydaniem **lokalnym**. Jej klient łączy się z `127.0.0.1:5001`. Instalator nie zawiera serwera ani bazy. Wysłanie go na inny komputer nie łączy tego komputera z laptopem Piotra.
+Wersja **1.4.0** wprowadza widok **Arena (2–4 aukcje na żywo)** z równoległymi subskrypcjami TCP i szybkimi podbiciami, lokalną **symulację wyścigu ofert 2 wątków** (`ADMIN_SIMULATE_RACE`) w panelu Administracji, **trwałe preferencje klienta** (`preferences.json`: motyw Ciemny / Jasny PK, dźwięk, sortowanie), **eksport CSV** zestawień aukcji i ofert (Excel UTF-8 BOM), różnorodne przykładowe aukcje (produkty PK + elektronika społecznościowa) oraz pełen zestaw funkcji 1.3.x (dogrywka `< 60 s`, wykres ceny, licznik obserwatorów, alerty przebicia/zakończenia, filtr **Wygrane** ze stałą wysokością menu, podgląd protokołu `.txt`, żywe wykresy CPU/JVM, audyt i automatyczny restart starszego serwera). Lokalny klient z `dist/BidRoom-1.4.0.exe` łączy się z serwerem BidRoom na `127.0.0.1:5001`. [Wydania GitHub](https://github.com/Grodziu/Java-projects/releases)
 
 ## Kod, baza i wdrożenie
 

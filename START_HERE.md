@@ -1,6 +1,6 @@
 # BidRoom — pakiet startowy dla Codexa
 
-Stan przekazania: **12 listopada 2026, wersja 1.1.1**. Marcin przejmuje wdrożenie i dalsze modyfikacje; Oliwia przygotowuje sprawozdanie końcowe. Zacznij od [README](README.md) i [HANDOFF](docs/HANDOFF.md). Autorzy: Piotr Grodny, Marcin Gurdziel, Oliwia Jarosz, rok 2026/2027. Implementacja rozpoczęta **10 listopada 2026**: kod, środowisko, testy, klient JavaFX i lokalny instalator już istnieją. Aktualne polecenia są w [RUNNING.md](docs/RUNNING.md), a wykonane sprawdzenia w [VALIDATION_RESULTS.md](docs/VALIDATION_RESULTS.md). Dalsza część zachowuje kontekst początkowej specyfikacji z 9 listopada; historyczne sformułowania „do wykonania” nie zastępują aktualnej checklisty.
+Stan projektu: **15 grudnia 2026, wersja 1.4.0** (rozwinięcie po pierwotnym przekazaniu 1.1.1). Marcin przejmuje wdrożenie VPS i testy między sieciami; Oliwia przygotowuje sprawozdanie końcowe. Zacznij od [README](README.md) i [HANDOFF](docs/HANDOFF.md). Autorzy: Piotr Grodny, Marcin Gurdziel, Oliwia Jarosz, rok 2026/2027. Kod, środowisko, 45 testów automatycznych (w tym PostgreSQL 17 i TLS), klient JavaFX z Areną 2–4 aukcji, eksportem CSV, trwałymi preferencjami, symulacją wyścigu w panelu ADMIN oraz lokalny instalator `1.4.0` są gotowe. Aktualne polecenia są w [RUNNING.md](docs/RUNNING.md), a wykonane sprawdzenia w [VALIDATION_RESULTS.md](docs/VALIDATION_RESULTS.md). **Nie przywracaj starszych kopii z 1.1.1–1.3.1** — bieżący stan na `main` jest zweryfikowaną linią 1.4.0 na schemacie Flyway V001–V004.
 
 ## Zadanie dla następnego Codexa
 

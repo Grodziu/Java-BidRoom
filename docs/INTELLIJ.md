@@ -44,7 +44,7 @@ Uruchamiaj `Launcher`, nie samą klasę dziedziczącą `Application`; launcher w
 | JDBC, pula, migracje | `server/.../persistence/Database.java`, `AuctionRepository.java`, `src/main/resources/db/migration/` |
 | Automatyczne raporty i zdjęcia | `server/.../service/ReportService.java`, `PhotoService.java` |
 | Liczniki wykonywanych zadań | `server/.../service/TaskRegistry.java` |
-| GUI, style i pełne grafiki PK | `client/.../ui/MainController.java`, `BrandArtwork.java`, `src/main/resources/ui/main.fxml`, `app.css` |
+| GUI, style i pełne grafiki PK | `client/.../ui/MainController.java`, `ShopLookbook.java`, `Visuals.java`, `src/main/resources/ui/main.fxml`, `app.css` |
 | Sieć poza wątkiem GUI, reconnect | `client/.../ClientGateway.java`, `PendingBids.java` |
 | Realne wyścigi z PostgreSQL | `server/src/test/.../ServerIT.java`, `TlsIT.java` |
 

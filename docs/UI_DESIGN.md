@@ -1,10 +1,32 @@
 # Interfejs Windows / JavaFX
 
+## Nowości w 1.3.0
+
+- **Żywa licytacja:** pasek postępu czasu, strefa dogrywki (`< 60 s`) z komunikatem o przedłużaniu `+30 s` i wyróżnieniem ostatnich 15 s, szybkie przyciski podbicia (`Min`, `+1×`, `+2×`, `+5×`), puls ceny, znacznik `+30 s · Przedłużono termin!`, licznik obserwatorów (`Ogląda: N`) oraz wykres przebiegu ceny (`AreaChart`).
+- **Powiadomienia i filtry:** zakładka **Wygrane**, zakładka **Licytowane** z podfiltrami (`Wszystkie`, `Tylko trwające`, `Wygrane`), podfiltry w **Moich aukcjach** i **Historii**, sortowanie katalogu, pasek statystyk użytkownika oraz nieblokujące toasty o przebiciu oferty (`OUTBID`) i zakończeniu własnej aukcji (`OWNER_AUCTION_ENDED`).
+- **Po zakończeniu aukcji:** dopasowana do roli karta **Podsumowanie rozstrzygnięcia** (zwycięzca / wystawiający / obserwator) ze wzrostem ceny od startu, liczbą uczestników, liczbą przedłużeń i statusem potwierdzenia wygranej, przycisk **Podgląd protokołu** w oknie aplikacji, **Wystaw ponownie jako szkic** dla wystawiającego oraz powiększenie zdjęcia po kliknięciu (lightbox).
+- **Karuzela PK, motywy i Administracja:** 4-slajdowy lookbook PK z indywidualnym kadrowaniem i kropkami nawigacji, przełącznik motywu **Ciemny / Jasny PK (`#003571`)** oraz opcjonalnych dźwięków, a w Administracji żywe wykresy CPU/pamięci JVM oraz zakładki **Aukcje** i **Audyt**.
+
+## Motyw 1.2.1
+
+- Grafitowe tło `#1B1C24`, karty `#252631` i jasny tekst `#F1EFF6`. Kolory PK akcentują bieżącą zakładkę, kategorie oraz metryki serwera. Zdjęcia produktów są na jaśniejszym tle wewnątrz kart.
+- Panel logowania pokazuje emblemat PK i dane projektu. Przełącznik widoczności hasła jest częścią pola.
+- Konta domyślnie zaczynają się od najmniejszego numeru. Stan serwera zachowuje sortowanie wątków podczas odświeżania. Logi domyślnie pokazują najnowszy czas odbioru. Formularz konta ma polskie etykiety, opis roli i błędy przy polach formularza.
+- Historia ofert jest chronologiczna i ma po 20 wpisów na stronę. Nawigacja pojawia się tylko wtedy, gdy jest dostępna odpowiednia strona. W zakończonych aukcjach widok skupia się na wyniku, ofertach i raporcie.
+
+## Zmiany w 1.2.0
+
+- Białe tło, granatowe akcje i wyrównany rząd z nazwą konta, stanem połączenia i przyciskami.
+- Wyróżnienie bieżącej zakładki w menu i podpis Politechniki Krakowskiej w stopce.
+- Lookbook sklepu PK na ekranach aukcji aktywnych i zaplanowanych. Zdjęcia zmieniają się co 7 sekund. Kontrolki umożliwiają zmianę zdjęcia i zatrzymanie rotacji.
+- Karty z fotografią, stanem, wystawcą, kwotą w punktach oraz terminem. Paginacja jest widoczna, gdy istnieje kolejna lub poprzednia strona.
+- Powiadomienie o wygranej zawiera nazwę aukcji, wynik punktowy oraz przycisk „Zobacz wynik”. Pojawia się też poza widokiem szczegółów po zakończeniu aukcji przez serwer.
+
 ## Kierunek wizualny
 
 Materiały wejściowe: [kompozycja z granatowym tłem](reference/design/pk-layout-reference.png) oraz [kolorowy wzór techniczny](reference/design/pk-pattern.png). Oryginały zachowano; to referencje stylistyczne, a nie gotowy projekt każdego ekranu.
 
-Interfejs ma przypominać identyfikację Politechniki Krakowskiej: mocny granat, biel, prosta typografia, spokojne powierzchnie i kolorowe akcenty inspirowane dziedzinami techniki. Nie pokrywaj całego ekranu aukcji szczegółowym wzorem — cyfry, czas i oferta muszą być czytelne. Nazwa robocza **BidRoom**, podpis „Projekt studencki • Politechnika Krakowska”. Nie przedstawiaj aplikacji jako oficjalnego systemu uczelni.
+Interfejs nawiązuje do Politechniki Krakowskiej emblematem, zdjęciami i kolorami inspirowanymi dziedzinami techniki. Prosta typografia i spokojne powierzchnie nadają pierwszeństwo cenie, odliczaniu i formularzom. **BidRoom** to projekt studencki Politechniki Krakowskiej. Poniższe wartości opisują wcześniejszą propozycję jasnego motywu.
 
 | Rola koloru | Propozycja |
 |---|---|

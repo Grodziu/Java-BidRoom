@@ -1,6 +1,6 @@
-# Schemat bazy BidRoom 1.1
+# Schemat bazy BidRoom 1.2
 
-Otwórz [schemat SVG](database-schema.svg) — działa offline w przeglądarce i można go powiększać bez utraty jakości. Źródło struktury: migracje Flyway V001–V003. Poniżej ten sam model relacji w Mermaid.
+Otwórz [schemat SVG](database-schema.svg) w przeglądarce. Źródłem struktury są migracje Flyway V001–V004.
 
 ```mermaid
 erDiagram
@@ -11,6 +11,7 @@ erDiagram
     app_user o|--o{ auction_event : actor_id
     auction ||--o| auction_photo : auction_id
     auction ||--o| auction_report : auction_id
+    auction ||--o| auction_win_ack : auction_id
     app_user ||--o{ command_result : user_id
     app_user o|--o{ security_audit : "actor_id / target_user_id"
     app_user o|--o{ diagnostic_log : reported_by_user_id
@@ -21,6 +22,7 @@ erDiagram
         varchar display_name
         text role
         boolean enabled
+        boolean demo_seller
     }
     auction {
         uuid id PK
@@ -31,6 +33,7 @@ erDiagram
         bigint current_price
         bigint photo_version
         timestamptz end_at
+        text demo_product_key
     }
     auction_photo {
         uuid auction_id PK,FK
@@ -43,6 +46,10 @@ erDiagram
         text filename UK
         text sha256
         timestamptz generated_at
+    }
+    auction_win_ack {
+        uuid auction_id PK,FK
+        timestamptz acknowledged_at
     }
 ```
 

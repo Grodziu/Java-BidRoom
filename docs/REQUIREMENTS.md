@@ -27,7 +27,24 @@ Podstawą są wymagania przekazane w rozmowie i [wykłady](REFERENCES.md). Specy
 | R15 | Wygląd inspirowany dostarczoną identyfikacją Politechniki Krakowskiej. |
 | R16 | Sprawozdanie: temat, autorzy, teoria, implementacja z kodem, przykłady ze zrzutami, wnioski. |
 
-GUI, baza i raport są obowiązkowe mimo wcześniejszej transkrypcji opisującej dodatkowe punkty. Nie obiecuj konkretnej oceny.
+### Punktacja i terminy z rozmowy o projekcie
+
+Źródło to wiadomość Piotra z 8 listopada 2026 w rozmowie „Zaproponuj temat projektu Java”. Zawiera przytoczony regulamin zajęć oraz transkrypcję omówienia skali ocen.
+
+| Zakres według transkrypcji | Ocena lub dodatek |
+|---|---|
+| Poprawny projekt obiektowy z wielowątkowością opartą na starszych mechanizmach, synchronizacją współdzielonych zasobów i komunikacją klient–serwer | 3,0 |
+| Ten sam zakres z nowszymi mechanizmami współbieżności | 4,0 |
+| Odczyt i zapis w bazie danych | +0,5 |
+| Interfejs graficzny | +0,5 |
+
+W tej skali do 5,0 w pierwszym terminie prowadzi połączenie nowszej współbieżności, komunikacji sieciowej, bazy danych i GUI. Przytoczony regulamin wymaga JavaFX, bazy i raportu tekstowego. Projekt wykonuje trzyosobowy zespół, który oddaje także sprawozdanie opisane w sekcji 9.
+
+- **I termin** przypada najpóźniej na ostatnie zajęcia projektowe.
+- **II termin** przypada w sesji. Ocena jest obniżona o jeden stopień, do maksymalnie 4,0.
+- **III termin** przypada w sesji poprawkowej. Ocena jest obniżona o dwa stopnie, do maksymalnie 3,0.
+
+W wiadomości z 9 listopada po akceptacji tematu Piotr doprecyzował użycie `java.util.concurrent`, osobny wątek na klienta oraz na automat każdej aukcji, wiele równoległych aukcji i klientów z limitami sprzętowymi oraz logowanie zdarzeń klienta i serwera do bazy utrzymywanej po stronie serwera. BidRoom realizuje współbieżność przez `ExecutorService`, zadania `Callable`, wątki wirtualne Javy 21 i osobną synchronizację stanu każdej aukcji. Poprawność współdzielonego stanu weryfikuje m.in. scenariusz dwóch jednoczesnych ofert o tej samej kwocie. [Architektura](ARCHITECTURE.md) · [Kryteria odbioru](ACCEPTANCE.md)
 
 ## 3. Użytkownicy i uprawnienia
 
@@ -73,6 +90,8 @@ Stan: `DRAFT → SCHEDULED → ACTIVE → FINISHED`; ze szkicu można publikowa�
 - Wygrywa właściciel najwyższej zaakceptowanej oferty. Bez ofert aukcja kończy się bez zwycięzcy i bez ceny sprzedaży.
 - Wyjście opiekuna lub licytującego z aplikacji nie zatrzymuje aukcji.
 - Tytuł, opis, terminy, cena początkowa i przebicie po publikacji są niezmienne. Wyjątkiem jest automatyczne przedłużenie końca.
+- W profilu demonstracyjnym serwer podczas startu publikuje standardowe produkty PK z lokalnych zdjęć. Dla każdej pozycji może istnieć najwyżej jedna aukcja aktywna lub zaplanowana. Oferty demonstracyjne używają tych samych automatów, transakcji i raportów co pozostałe aukcje.
+- Zwycięzca dostaje powiadomienie w kliencie po utrwaleniu wyniku przez serwer. Gdy klient jest offline, wynik pozostaje do odczytu po zalogowaniu. Zakończenie bez ofert i anulowanie nie tworzą wygranej.
 
 ## 6. Przedłużenie aukcji — dokładna definicja
 

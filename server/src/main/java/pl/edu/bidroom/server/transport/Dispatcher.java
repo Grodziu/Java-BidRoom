@@ -12,48 +12,99 @@ import static pl.edu.bidroom.common.BusinessException.require;
 
 public final class Dispatcher {
     private final Database db;private final AuthService auth;private final AuctionService auctions;private final CommandService commands;private final LogService logs;private final ReportService reports;private final Clock clock;private final ServerConfig config;
-    private final PhotoService photos;private final Metrics metrics;
+    private final PhotoService photos;private final Metrics metrics;private final java.util.function.Consumer<UUID> watcherNotifier;
     @FunctionalInterface public interface Metrics {Object get() throws Exception;}
     private final RateLimiter limiter=new RateLimiter();
     public Dispatcher(Database db,AuthService auth,AuctionService auctions,CommandService commands,LogService logs,ReportService reports,PhotoService photos,Clock clock,ServerConfig config,Metrics metrics) {
-        this.db=db;this.auth=auth;this.auctions=auctions;this.commands=commands;this.logs=logs;this.reports=reports;this.clock=clock;this.config=config;this.photos=photos;this.metrics=metrics;
+        this(db,auth,auctions,commands,logs,reports,photos,clock,config,metrics,id->{});
+    }
+    public Dispatcher(Database db,AuthService auth,AuctionService auctions,CommandService commands,LogService logs,ReportService reports,PhotoService photos,Clock clock,ServerConfig config,Metrics metrics,java.util.function.Consumer<UUID> watcherNotifier) {
+        this.db=db;this.auth=auth;this.auctions=auctions;this.commands=commands;this.logs=logs;this.reports=reports;this.clock=clock;this.config=config;this.photos=photos;this.metrics=metrics;this.watcherNotifier=watcherNotifier;
     }
     public Wire dispatch(ClientSessionHandler session,Wire request) throws Exception {
         UUID id=request.requestId();require(id!=null&&"REQUEST".equals(request.kind())&&request.operation()!=null,"BAD_REQUEST","Niepoprawna koperta.");
         require(request.protocolVersion()==2,"PROTOCOL_UNSUPPORTED","Nieobsługiwana wersja protokołu.");
         require(session.hello||"HELLO".equals(request.operation()),"BAD_REQUEST","Najpierw wyślij HELLO.");
         JsonNode p=request.payload();require(p!=null&&p.isObject(),"BAD_REQUEST","Nieprawidłowe dane polecenia.");String op=request.operation();
-        if(op.equals("HELLO")) { session.hello=true;return ok(id,Map.of("serverVersion","1.1.1","maxClients",config.maxClients(),"maxLiveAuctions",config.maxAuctions(),"available",true)); }
+        if(op.equals("HELLO")) { session.hello=true;return ok(id,Map.of("serverVersion","1.4.0","maxClients",config.maxClients(),"maxLiveAuctions",config.maxAuctions(),"available",true,"winNotices",true)); }
         if(op.equals("PING"))return ok(id,Map.of("available",true));
         if(op.equals("REGISTER")) { limiter.check(session.address());return ok(id,auth.register(Json.read(p,Registration.class))); }
         if(op.equals("LOGIN")) {
             limiter.check(session.address());AuthService.Login login=auth.login(Json.read(p,Credentials.class));
-            if(session.userId!=null)reports.clear(session.userId);photos.clear(session.userId);auth.logout(session.token);session.subscriptions.clear();session.token=login.token();session.userId=login.user().id();
+            if(session.userId!=null) { reports.clear(session.userId);photos.clear(session.userId); }
+            var oldSubs=List.copyOf(session.subscriptions);
+            auth.logout(session.token);session.subscriptions.clear();session.token=login.token();session.userId=login.user().id();
+            oldSubs.forEach(watcherNotifier);
             logs.record("LOGIN","Uwierzytelniono użytkownika.");return ok(id,login);
         }
         if(op.equals("SESSION_RESUME")) { String token=string(p,"token",256);User user=auth.authenticate(token);session.token=token;session.userId=user.id();session.subscriptions.clear();return ok(id,Map.of("user",user)); }
         User user=auth.authenticate(session.token);session.userId=user.id();
         if(op.startsWith("ADMIN_"))require(user.admin(),"FORBIDDEN","Wymagane uprawnienia administratora.");
         switch(op) {
-            case "LOGOUT" -> { auth.logout(session.token);reports.clear(user.id());photos.clear(user.id());session.token=null;session.userId=null;session.subscriptions.clear();return ok(id,Map.of()); }
+            case "LOGOUT" -> { var oldSubs=List.copyOf(session.subscriptions);auth.logout(session.token);reports.clear(user.id());photos.clear(user.id());session.token=null;session.userId=null;session.subscriptions.clear();oldSubs.forEach(watcherNotifier);return ok(id,Map.of()); }
             case "CREATE_DRAFT","UPDATE_DRAFT" -> { return auctions.mutate(user,id,op,Json.read(p,Draft.class)); }
             case "PUBLISH_AUCTION" -> { return auctions.mutate(user,id,op,Json.read(p,Publish.class)); }
             case "PLACE_BID" -> { return auctions.mutate(user,id,op,Json.read(p,PlaceBid.class)); }
             case "CANCEL_AUCTION" -> { return auctions.mutate(user,id,op,Json.read(p,Cancel.class)); }
             case "GET_COMMAND_RESULT" -> { return ok(id,db.read(c->commands.result(c,user.id(),uuid(p,"commandRequestId")))); }
+            case "GET_WIN_NOTICE" -> {
+                WinNotice win=db.read(c->auctions.repository().unreadWin(c,user.id()));
+                return ok(id,win==null?Map.of():Map.of("win",win));
+            }
+            case "ACK_WIN_NOTICE" -> {
+                UUID auction=uuid(p,"auctionId");
+                db.transaction(c->{
+                    auth.active(c,user.id(),true);
+                    auctions.repository().acknowledgeWin(c,user.id(),auction,clock.instant());
+                    return null;
+                });
+                return ok(id,Map.of());
+            }
             case "LIST_AUCTIONS" -> {
                 int size=pageSize(p,20),offset=offset(p);String view=optional(p,"view","active",20);
-                if(p.path("mine").asBoolean(false))view="mine";String selectedView=view;
-                List<Auction> items=db.read(c->auctions.repository().catalog(c,user,selectedView,optional(p,"query","",120),optional(p,"category","",30),offset,size+1));
+                if(p.path("mine").asBoolean(false))view="mine";
+                if(view.equals("admin_all"))require(user.admin(),"FORBIDDEN","Wymagane uprawnienia administratora.");
+                String selectedView=view;
+                var sort=sort(p,AuctionRepository.CatalogSort.NEWEST);
+                List<Auction> items=db.read(c->auctions.repository().catalog(c,user,selectedView,optional(p,"query","",120),optional(p,"category","",30),sort,offset,size+1));
                 return page(id,items.stream().map(a->{var n=Json.node(a).deepCopy();((com.fasterxml.jackson.databind.node.ObjectNode)n).remove("description");return n;}).toList(),offset,size);
+            }
+            case "GET_USER_STATS" -> {
+                return ok(id,db.read(c->auctions.repository().userStats(c,user.id())));
+            }
+            case "GET_AUCTION_OUTCOME" -> {
+                UUID auction=uuid(p,"auctionId");
+                return ok(id,db.read(c->{
+                    Auction a=auctions.repository().get(c,auction,false);
+                    AuctionRepository.visible(a,user);
+                    var summary=new LinkedHashMap<>(auctions.repository().outcomeSummary(c,auction));
+                    summary.put("auctionId",a.auctionId());summary.put("status",a.status().name());
+                    summary.put("startingPrice",a.startingPrice());summary.put("finalPrice",a.salePrice());
+                    summary.put("bidCount",a.bidCount());summary.put("winnerId",a.winnerId());
+                    summary.put("winnerName",a.status()==Status.FINISHED?a.leaderName():null);
+                    return summary;
+                }));
+            }
+            case "ADMIN_GET_AUDIT" -> {
+                int size=pageSize(p,20),offset=offset(p);
+                String source=optional(p,"source","",16);
+                require(source.isEmpty()||source.equals("AUCTION")||source.equals("SECURITY"),"BAD_REQUEST","Nieprawidłowe źródło audytu.");
+                return page(id,db.read(c->auctions.repository().adminAudit(c,source,offset,size+1)),offset,size);
+            }
+            case "ADMIN_SIMULATE_RACE" -> {
+                require(!config.profile().equals("production"),"FORBIDDEN","Symulacja wyścigu ofert jest dostępna wyłącznie w profilu lokalnym.");
+                UUID auction=uuid(p,"auctionId");
+                var result=auctions.simulateRace(auction);
+                logs.record("RACE_SIMULATED","Symulacja wyścigu ofert na aukcji #"+result.get("auctionNumber")+": przyjęto "+result.get("acceptedCount")+", odrzucono "+result.get("rejectedCount")+".");
+                return ok(id,result);
             }
             case "GET_AUCTION","SUBSCRIBE_AUCTION" -> {
                 UUID auction=uuid(p,"auctionId");boolean added=false;
                 if(op.equals("SUBSCRIBE_AUCTION")) { require(session.subscriptions.contains(auction)||session.subscriptions.size()<4,"CAPACITY_REACHED","Możesz obserwować do 4 aukcji.");added=session.subscriptions.add(auction); }
-                try { Auction a=db.read(c->auctions.repository().get(c,auction,false));AuctionRepository.visible(a,user);return ok(id,a); }
+                try { Auction a=db.read(c->auctions.repository().get(c,auction,false));AuctionRepository.visible(a,user);if(op.equals("SUBSCRIBE_AUCTION"))watcherNotifier.accept(auction);return ok(id,a); }
                 catch(Exception e) { if(added)session.subscriptions.remove(auction);throw e; }
             }
-            case "UNSUBSCRIBE_AUCTION" -> { session.subscriptions.remove(uuid(p,"auctionId"));return ok(id,Map.of()); }
+            case "UNSUBSCRIBE_AUCTION" -> { UUID auction=uuid(p,"auctionId");session.subscriptions.remove(auction);watcherNotifier.accept(auction);return ok(id,Map.of()); }
             case "GET_BIDS" -> {
                 UUID auction=uuid(p,"auctionId");long after=number(p,"afterSequence",0,Long.MAX_VALUE,0);int limit=pageSize(p,50);
                 return ok(id,db.read(c->{Auction a=auctions.repository().get(c,auction,false);AuctionRepository.visible(a,user);var bids=auctions.repository().bids(c,auction,after,limit+1);boolean more=bids.size()>limit;var items=bids.subList(0,Math.min(limit,bids.size()));return Map.of("items",items,"hasMore",more,"nextSequence",items.isEmpty()?after:items.getLast().sequence());}));
@@ -66,11 +117,21 @@ public final class Dispatcher {
                 if(input instanceof UserStatus s&&!s.enabled()&&Boolean.TRUE.equals(outcome.response().ok()))auth.revoke(s.userId());
                 return outcome.response();
             }
-            case "ADMIN_LIST_USERS" -> { int size=pageSize(p,20),offset=offset(p);return page(id,db.read(c->auth.users(c,optional(p,"query","",32),offset,size+1)),offset,size); }
+            case "ADMIN_LIST_USERS" -> {
+                int size=pageSize(p,20),offset=offset(p);
+                var order=order(p,AuthService.UserOrder.ID);
+                boolean descending=descending(p,false);
+                return page(id,db.read(c->auth.users(c,optional(p,"query","",32),order,descending,offset,size+1)),offset,size);
+            }
             case "ADMIN_GET_LOGS" -> {
                 int size=pageSize(p,20),offset=offset(p);
-                @SuppressWarnings("unchecked") List<Object> rows=(List<Object>)logs.query(optional(p,"origin","",10),optional(p,"userId","",36),optional(p,"auctionId","",36),optional(p,"level","",10),instant(p,"from",Instant.parse("2000-01-01T00:00:00Z")),instant(p,"to",clock.instant().plusSeconds(1)),offset,size+1);
-                return page(id,rows,offset,size);
+                var order=order(p,LogService.LogOrder.RECEIVED_AT);
+                Instant now=clock.instant(),to=instant(p,"to",now);
+                Instant cutoff=to.isBefore(now)?to:now;
+                var rows=logs.query(optional(p,"origin","",10),optional(p,"userId","",36),optional(p,"auctionId","",36),
+                    optional(p,"level","",10),instant(p,"from",Instant.parse("2000-01-01T00:00:00Z")),
+                    cutoff,order,descending(p,true),offset,size+1);
+                return page(id,rows,offset,size,Map.of("asOf",cutoff.toString()));
             }
             case "LOG_BATCH" -> {
                 JsonNode list=p.path("entries");require(list.isArray()&&list.size()<=50,"BAD_REQUEST","Nieprawidłowa paczka logów.");
@@ -91,8 +152,17 @@ public final class Dispatcher {
         }
     }
     private Wire page(UUID id,List<?> rows,int offset,int size) {
+        return page(id,rows,offset,size,Map.of());
+    }
+    private Wire page(UUID id,List<?> rows,int offset,int size,Map<String,Object> metadata) {
         int count=Math.min(size,rows.size());Wire result;
-        do { result=ok(id,Map.of("items",rows.subList(0,count),"nextOffset",offset+count,"hasMore",count<rows.size()));if(Json.bytes(result).length<=60000)return result;count--; }while(count>0);
+        var payload=new HashMap<>(metadata);
+        do {
+            payload.put("items",rows.subList(0,count));payload.put("nextOffset",offset+count);payload.put("hasMore",count<rows.size());
+            result=ok(id,payload);
+            if(Json.bytes(result).length<=60000)return result;
+            count--;
+        }while(count>0);
         throw new BusinessException("INTERNAL_ERROR","Nie można przygotować strony wyników.");
     }
     private Wire ok(UUID id,Object body) { return Wire.success(id,clock.instant(),body); }
@@ -102,5 +172,19 @@ public final class Dispatcher {
     private static long number(JsonNode p,String name,long min,long max,long fallback) { if(!p.has(name))return fallback;JsonNode n=p.get(name);require(n.isIntegralNumber()&&n.canConvertToLong()&&n.longValue()>=min&&n.longValue()<=max,"BAD_REQUEST","Nieprawidłowe pole: "+name);return n.longValue(); }
     private static int pageSize(JsonNode p,int fallback) { return (int)number(p,"pageSize",1,100,number(p,"limit",1,100,fallback)); }
     private static int offset(JsonNode p) { return (int)number(p,"offset",0,1_000_000,0); }
+    private static <T extends Enum<T>> T order(JsonNode p,T fallback) {
+        try { return Enum.valueOf(fallback.getDeclaringClass(),optional(p,"orderBy",fallback.name(),32)); }
+        catch(IllegalArgumentException e) { throw new BusinessException("BAD_REQUEST","Nieprawidłowa kolumna sortowania."); }
+    }
+    private static AuctionRepository.CatalogSort sort(JsonNode p,AuctionRepository.CatalogSort fallback) {
+        try { return AuctionRepository.CatalogSort.valueOf(optional(p,"sort",fallback.name(),32)); }
+        catch(IllegalArgumentException e) { throw new BusinessException("BAD_REQUEST","Nieprawidłowe sortowanie katalogu."); }
+    }
+    private static boolean descending(JsonNode p,boolean fallback) {
+        JsonNode value=p.get("descending");
+        if(value==null) return fallback;
+        require(value.isBoolean(),"BAD_REQUEST","Nieprawidłowy kierunek sortowania.");
+        return value.booleanValue();
+    }
     private static Instant instant(JsonNode p,String name,Instant fallback) { try { return p.hasNonNull(name)?Instant.parse(string(p,name,40)):fallback; }catch(Exception e) { throw new BusinessException("BAD_REQUEST","Nieprawidłowa data."); } }
 }

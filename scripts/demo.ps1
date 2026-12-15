@@ -2,7 +2,7 @@
 $directory=Join-Path $BidRoomHome ('demo/'+[Guid]::NewGuid().ToString('N'))
 $output=Join-Path $ProjectRoot 'docs/screenshots/demo'
 New-Item -ItemType Directory -Force -Path $directory,$output | Out-Null
-$loadCp=(Join-Path $ProjectRoot 'loadtest/target/loadtest-1.1.1.jar')+';'+(Join-Path $ProjectRoot 'loadtest/target/lib/*')
+$loadCp=(Join-Path $ProjectRoot 'loadtest/target/loadtest-1.4.0.jar')+';'+(Join-Path $ProjectRoot 'loadtest/target/lib/*')
 & "$env:JAVA_HOME/bin/java.exe" -Xmx128m -cp $loadCp pl.edu.bidroom.loadtest.DemoSetup 5001 (Join-Path $directory 'scenario.json')
 if ($LASTEXITCODE -ne 0) { throw 'Nie przygotowano pokazu.' }
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent().Name

@@ -1,0 +1,61 @@
+{
+  "version": "1.2.0",
+  "date": "2026-12-13",
+  "database": "PostgreSQL 17.11, bidroom_test",
+  "command": "scripts/test.ps1 -Integration",
+  "suites": [
+    {
+      "name": "pl.edu.bidroom.common.FrameCodecTest",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "pl.edu.bidroom.server.BidPolicyTest",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "pl.edu.bidroom.server.ServerConfigTest",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "pl.edu.bidroom.server.transport.SlowReceiverTest",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "pl.edu.bidroom.server.ServerIT",
+      "tests": 26,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "pl.edu.bidroom.server.TlsIT",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "pl.edu.bidroom.client.PendingBidsTest",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  ],
+  "tests": 38.0,
+  "failures": 0.0,
+  "errors": 0.0,
+  "skipped": 0.0
+}

@@ -1,6 +1,45 @@
 # Plan realizacji i stan prac
 
-Stan 11.11.2026: **działająca implementacja lokalna**. Zaliczone punkty mają dowody w [VALIDATION_RESULTS.md](VALIDATION_RESULTS.md). Otwarte punkty oznaczają brak pełnej weryfikacji, nawet jeżeli kod lub konfiguracja już istnieją. Nie deklarujemy ukończenia publicznego wdrożenia ani całego odbioru.
+Stan 15.12.2026: **działająca implementacja lokalna 1.4.0**. Zaliczone punkty mają dowody w [VALIDATION_RESULTS.md](VALIDATION_RESULTS.md). Otwarte punkty oznaczają brak pełnej weryfikacji, nawet jeżeli kod lub konfiguracja już istnieją. Nie deklarujemy ukończenia publicznego wdrożenia ani całego odbioru.
+
+## Arena na żywo, symulacja wyścigu, preferencje i CSV 1.4.0 — 15.12.2026
+
+- [x] Widok **Arena (2–4 aukcje na żywo)** z równoległymi subskrypcjami TCP, szybkimi podbiciami, stoperami, dogrywką `< 60 s` i wyborem do 4 aukcji.
+- [x] Lokalna **symulacja wyścigu ofert 2 wątków** (`ADMIN_SIMULATE_RACE` przez `ExecutorService`/`Callable`/`CountDownLatch`, niedostępna w profilu `production`) w panelu Administracji.
+- [x] **Trwałe preferencje klienta** (`preferences.json`: motyw Ciemny/Jasny PK, dźwięki, sortowanie — bez sekretów) oraz **eksport CSV** (UTF-8 BOM) zestawień aukcji i historii ofert.
+- [x] Różnorodne aukcje demonstracyjne (4 produkty PK + 2 przykładowe przedmioty elektroniczne: klawiatura 75%, słuchawki ANC) oraz oczyszczenie `dist/`, `tmp/` i duplikatów testowych w lokalnej bazie `bidroom_dev` (z zachowaniem kopii zapasowej).
+- [x] Pełne **45/45 testów** na PostgreSQL 17.11, czysty build + **`GUI_SMOKE_PASSED`**, zbudowane pakiety `dist/BidRoom-1.4.0.exe` i `dist/BidRoom-serwer-1.4.0.zip`.
+
+## Poprawki zgodności wersji i stały układ zakładek 1.3.1 — 15.12.2026
+
+- [x] Usunięto cichy fallback nieznanego widoku katalogu do `ACTIVE` w `AuctionRepository`; dodano podfiltry `won_unacked` / `won_acked` oraz sprawdzanie zgodności wersji serwera w `ClientGateway`, `assert-server.ps1` i `launch.ps1` (auto-restart nieaktualnego serwera).
+- [x] Ujednolicono wysokość paska statystyk i filtrów dla zakładek **Licytowane**, **Wygrane** i **Moje aukcje** (zero przeskoku pionowego przy zmianie zakładek).
+- [x] Pełne **41/41 testów** na PostgreSQL 17.11, **`GUI_SMOKE_PASSED`**, zbudowany i zainstalowany `dist/BidRoom-1.3.1.exe` (zaktualizowany skrót na Pulpicie) oraz `dist/BidRoom-serwer-1.3.1.zip`.
+
+## Żywa licytacja, wyniki i panel obronny 1.3.0 — 15.12.2026
+
+- [x] Naprawiono UTF-8 BOM w skryptach PowerShell 5.1, widoczność „Anuluj aukcję” dla właściciela aktywnej aukcji, odmianę ofert, polskie przyciski dialogów i białe tło zdjęć produktowych.
+- [x] Strefa dogrywki `< 60 s` z paskiem czasu i `+30 s`, szybkie przyciski podbicia, wykres przebiegu ceny (`AreaChart`), licznik obserwatorów (`AUCTION_WATCHERS`) i toasty `OUTBID` / `OWNER_AUCTION_ENDED`.
+- [x] Zakładka **Wygrane**, zakładka **Licytowane**, podfiltry katalogu, sortowanie, statystyki konta (`GET_USER_STATS`), karta podsumowania rozstrzygnięcia (`GET_AUCTION_OUTCOME`), podgląd protokołu `.txt` w oknie aplikacji, ponowne wystawienie szkicu i lightbox zdjęcia.
+- [x] 4-slajdowa karuzela PK z indywidualnym kadrowaniem, przełącznik motywu Ciemny / Jasny PK (`#003571`), opcjonalne dźwięki oraz żywe wykresy CPU/JVM i zakładki Aukcje/Audyt w panelu Administracji.
+- [x] Pełne **41/41 testów** na PostgreSQL 17.11, **4 × `GUI_SMOKE_PASSED`** (pełny scenariusz + 100/125/150%), zbudowany i zainstalowany `dist/BidRoom-1.3.0.exe` (zaktualizowany skrót na Pulpicie) oraz `dist/BidRoom-serwer-1.3.0.zip`.
+
+## Interfejs i tabele 1.2.1 — 14–15.12.2026
+
+- [x] Sortowanie kont według numeru oraz logów według czasu na całej liście. Sprawdzone zapytaniami TCP na PostgreSQL.
+- [x] Domyślne sortowanie i zmiana kierunku na kolejnych stronach kont, utrzymanie sortowania po odświeżaniu wątków oraz nawigacja historii dla 1 i 21 ofert. Sprawdzone w JavaFX.
+- [x] Pełne 40 testów automatycznych na PostgreSQL 17.11, z testem weryfikacji TLS.
+- [x] Grafitowy katalog ze zdjęciami PK, pole z przełącznikiem widoczności hasła i formularz konta z polskimi przyciskami. Układ sprawdzony przy 100%, 125% i 150% dla 1366×768.
+- [x] Zbudowany instalator Windows i ZIP serwera 1.2.1. Na laptopie działa klient z dołączoną Javą oraz lokalny serwer 1.2.1.
+
+## Katalog i demonstracja 1.2.0 — 13.12.2026
+
+- [x] Nowy układ nagłówka, menu i kart, z lokalnymi zdjęciami produktów i rotatorem lookbooka PK.
+- [x] Cztery standardowe pozycje demonstracyjne przez zwykły cykl aukcji. Sprawdzono pobranie zdjęcia i restart bez duplikatów.
+- [x] Powiadomienie o utrwalonej wygranej poza widokiem aukcji, odzyskanie po restarcie i potwierdzenie przez zwycięzcę.
+- [x] Pełny zestaw 38 testów automatycznych na PostgreSQL i TLS po powtórzeniu próby.
+- [x] Końcowy scenariusz JavaFX oraz próby układu przy 100%, 125% i 150%.
+- [x] Instalator Windows 1.2.0 i pakiet serwera. Lokalna aktualizacja z kopią bazy, uruchomienie z dołączoną Javą i sprawdzenie katalogu demonstracyjnego po migracji V004.
 
 ## Przekazanie 1.1.1 — 12.11.2026
 

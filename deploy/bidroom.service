@@ -9,7 +9,7 @@ User=bidroom
 Group=bidroom
 EnvironmentFile=/etc/bidroom/server.env
 WorkingDirectory=/var/lib/bidroom
-ExecStart=/opt/bidroom/jdk/bin/java -Xms64m -Xmx256m -Dfile.encoding=UTF-8 -jar /opt/bidroom/server-1.1.1.jar
+ExecStart=/opt/bidroom/jdk/bin/java -Xms64m -Xmx256m -Dfile.encoding=UTF-8 -jar /opt/bidroom/server-1.4.0.jar
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20

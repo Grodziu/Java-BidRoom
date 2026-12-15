@@ -1,6 +1,6 @@
 # Zależności i zasoby
 
-Wersja aplikacji 1.1.1. Dokładne wersje bibliotek są w nadrzędnym `pom.xml`.
+Wersja aplikacji 1.3.0. Dokładne wersje bibliotek są w nadrzędnym `pom.xml`.
 
 | Składnik | Licencja / źródło |
 |---|---|
@@ -18,4 +18,14 @@ Wersja aplikacji 1.1.1. Dokładne wersje bibliotek są w nadrzędnym `pom.xml`.
 
 Klient zawiera tylko JavaFX, Jackson, moduł common i runtime. Licencje bibliotek pozostają w dystrybuowanych plikach JAR oraz katalogu runtime/legal. Serwer dodatkowo korzysta z zależności JDBC i migracji. JUnit i Maven są narzędziami budowania/testów, nie zależnościami klienta.
 
-Interfejs to własny układ FXML/CSS i wektorowe awatary/ilustracje kategorii. Dostarczony przez użytkownika wzór `docs/reference/design/pk-pattern.png` jest dołączony jako lokalny element kompozycji. Ikona aplikacji pochodzi z [oficjalnej witryny PK](https://pk.edu.pl/wp-content/uploads/2026/07/cropped-PK-192x192.png), pobrana 11.11.2026; plik ICO zawiera niezmienione piksele tego PNG. Znaki i grafiki PK nie są objęte licencjami bibliotek. Materiały dydaktyczne i wykłady nie są kopiowane do instalatora. To projekt studencki, nie oficjalny system uczelni.
+Interfejs to własny układ FXML/CSS z wektorowymi awatarami i ilustracjami kategorii. Paleta jest inspirowana materiałami PK w `docs/reference/design/`. Znaki i grafiki PK mają odrębne prawa od licencji bibliotek. Ikonę aplikacji pobrano 11.11.2026 z oficjalnej witryny PK, a plik ICO zachowuje piksele oryginalnego PNG. [Źródło ikony PK](https://pk.edu.pl/wp-content/uploads/2026/07/cropped-PK-192x192.png)
+
+Zdjęcia katalogowe i z lookbooka wykorzystano w projekcie za zgodą wskazaną przez użytkownika. Źródłem jest Sklep Politechniki Krakowskiej. Zdjęcia produktowe są zasobami serwera i przy publikacji trafiają do PostgreSQL. Zdjęcia kolekcji są zasobami klienta.
+
+| Zasób | Źródło |
+|---|---|
+| `hoodie.jpg` | [Bluza z kapturem](https://sklep.pk.edu.pl/produkt/bluza-z-kapturem/) |
+| `notebook.jpg` | [Notes A5 na 80-lecie PK](https://sklep.pk.edu.pl/produkt/notes-z-grafika/) |
+| `bag.jpg` | [Torba bawełniana z grafiką](https://sklep.pk.edu.pl/produkt/biala-torba-bawelniana-z-grafika-dwa-warianty/) |
+| `thermos.png` | [Kubek termiczny](https://sklep.pk.edu.pl/produkt/kubek-termiczny-rozne-kolory/) |
+| `lookbook-093.jpg`, `lookbook-028.jpg` | [Lookbook PK](https://sklep.pk.edu.pl/lookbook/) |

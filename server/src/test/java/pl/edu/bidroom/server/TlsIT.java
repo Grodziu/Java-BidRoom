@@ -23,7 +23,7 @@ class TlsIT {
                 List<String> args=new ArrayList<>(List.of("-genkeypair","-alias","server","-keyalg","RSA","-keysize","2048","-storetype","PKCS12","-keystore",key.toString(),"-storepass",password,"-keypass",password,"-dname","CN="+(scenario.equals("wrong-host")?"wrong.invalid":"localhost"),"-ext","SAN=dns:"+(scenario.equals("wrong-host")?"wrong.invalid":"localhost"),"-validity",scenario.equals("expired")?"1":"7","-noprompt"));
                 if(scenario.equals("expired"))args.addAll(List.of("-startdate","2020/01/01 00:00:00"));
                 keytool(args,root);
-                ServerConfig cfg=new ServerConfig("production","127.0.0.1",0,url,System.getenv("BIDROOM_DB_USER"),System.getenv("BIDROOM_DB_PASSWORD"),4,16,16,true,key.toString(),password,System.getenv("BIDROOM_COMMAND_HMAC_SECRET"),root.resolve(scenario),null,null);
+                ServerConfig cfg=new ServerConfig("production","127.0.0.1",0,url,System.getenv("BIDROOM_DB_USER"),System.getenv("BIDROOM_DB_PASSWORD"),4,16,16,true,key.toString(),password,System.getenv("BIDROOM_COMMAND_HMAC_SECRET"),root.resolve(scenario),null,null,false);
                 try(ServerApp app=new ServerApp(cfg,Clock.systemUTC())) {
                     KeyStore certs=KeyStore.getInstance("PKCS12");try(InputStream in=Files.newInputStream(key)){certs.load(in,password.toCharArray());}
                     KeyStore trust=KeyStore.getInstance("PKCS12");trust.load(null,null);trust.setCertificateEntry("server",certs.getCertificate("server"));

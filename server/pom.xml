@@ -1,4 +1,4 @@
-<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><parent><groupId>pl.edu.bidroom</groupId><artifactId>bidroom</artifactId><version>1.1.1</version></parent><artifactId>server</artifactId>
+<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><parent><groupId>pl.edu.bidroom</groupId><artifactId>bidroom</artifactId><version>1.4.0</version></parent><artifactId>server</artifactId>
 <dependencies>
 <dependency><groupId>pl.edu.bidroom</groupId><artifactId>common</artifactId><version>${project.version}</version></dependency>
 <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>${postgres.version}</version></dependency>

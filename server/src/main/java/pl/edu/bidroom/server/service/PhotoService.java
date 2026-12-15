@@ -20,6 +20,7 @@ public final class PhotoService {
     public static final int MAX_BYTES=2*1024*1024,CHUNK=16384;
     public record Begin(UUID auctionId,long expectedVersion,int bytes,String sha256) { }
     private record Commit(UUID auctionId,long expectedVersion,String sha256) { }
+    record PreparedPhoto(byte[] content,String sha256,int width,int height) { }
     private static final class Upload {
         final Long user;final Begin input;final Instant expires;final ByteArrayOutputStream data=new ByteArrayOutputStream();final ReentrantLock lock=new ReentrantLock();
         Upload(Long user,Begin input,Instant expires) {this.user=user;this.input=input;this.expires=expires;}
@@ -46,25 +47,46 @@ public final class PhotoService {
         try {
             require(upload.data.size()==upload.input.bytes(),"BAD_REQUEST","Zdjęcie jest niepełne.");
             byte[] original=upload.data.toByteArray();require(sha(original).equals(upload.input.sha256()),"BAD_REQUEST","Suma kontrolna zdjęcia nie zgadza się.");
-            require(decoders.tryAcquire(),"CAPACITY_REACHED","Przetwarzanie zdjęć zajęte.");byte[] normalized;int width,height;
+            require(decoders.tryAcquire(),"CAPACITY_REACHED","Przetwarzanie zdjęć zajęte.");
+            PreparedPhoto photo;
             try {
-                BufferedImage image=decode(original);width=image.getWidth();height=image.getHeight();ByteArrayOutputStream out=new ByteArrayOutputStream();ImageIO.write(image,"jpg",out);normalized=out.toByteArray();
+                photo=prepare(original);
             }finally {decoders.release();}
-            require(normalized.length<=MAX_BYTES,"VALIDATION_ERROR","Zdjęcie jest za duże po przetworzeniu.");
             Commit input=new Commit(upload.input.auctionId(),upload.input.expectedVersion(),upload.input.sha256());
             try(var lease=auctions.runtimes().acquire(input.auctionId())) {
                 var outcome=db.transaction(c->{
                     User active=auth.active(c,user.id(),true);
                     return commands.execute(c,active,request,"PHOTO_FINISH",input,()->{
                         Auction a=auctions.repository().get(c,input.auctionId(),true);editable(a,active,input.expectedVersion());
-                        Sql.update(c,"INSERT INTO auction_photo VALUES(?,?,?,?,?,?,?) ON CONFLICT(auction_id) DO UPDATE SET version=excluded.version,content=excluded.content,sha256=excluded.sha256,width=excluded.width,height=excluded.height,created_at=excluded.created_at",a.auctionId(),a.photoVersion()+1,normalized,sha(normalized),width,height,clock.instant());
-                        Sql.update(c,"UPDATE auction SET photo_version=photo_version+1,version=version+1,updated_at=? WHERE id=?",clock.instant(),a.auctionId());
-                        Auction changed=auctions.repository().get(c,a.auctionId(),false);auctions.repository().event(c,changed,"PHOTO_SAVED",active.id(),clock.instant(),Map.of("bytes",normalized.length));return changed;
+                        return save(c,auctions.repository(),a,active,photo,clock.instant());
                     });
                 });
                 return outcome.response();
             }
         }finally {upload.lock.unlock();}
+    }
+
+    static PreparedPhoto prepare(byte[] original) throws Exception {
+        require(original.length>0&&original.length<=MAX_BYTES,"VALIDATION_ERROR","Zdjęcie: JPG lub PNG, maksymalnie 2 MB.");
+        BufferedImage image = decode(original);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(image,"jpg",out);
+        byte[] content = out.toByteArray();
+        require(content.length<=MAX_BYTES,"VALIDATION_ERROR","Zdjęcie jest za duże po przetworzeniu.");
+        return new PreparedPhoto(content,sha(content),image.getWidth(),image.getHeight());
+    }
+
+    static Auction save(java.sql.Connection c,AuctionRepository repository,Auction auction,User actor,
+                        PreparedPhoto photo,Instant now) throws Exception {
+        Sql.update(c,"""
+            INSERT INTO auction_photo VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(auction_id) DO UPDATE SET version=excluded.version,content=excluded.content,
+                sha256=excluded.sha256,width=excluded.width,height=excluded.height,created_at=excluded.created_at
+            """,auction.auctionId(),auction.photoVersion()+1,photo.content(),photo.sha256(),photo.width(),photo.height(),now);
+        Sql.update(c,"UPDATE auction SET photo_version=photo_version+1,version=version+1,updated_at=? WHERE id=?",now,auction.auctionId());
+        Auction changed = repository.get(c,auction.auctionId(),false);
+        repository.event(c,changed,"PHOTO_SAVED",actor.id(),now,Map.of("bytes",photo.content().length));
+        return changed;
     }
     private static BufferedImage decode(byte[] bytes) throws IOException {
         try(ImageInputStream input=ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {

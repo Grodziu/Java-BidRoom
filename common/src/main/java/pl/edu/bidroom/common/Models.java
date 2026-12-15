@@ -30,5 +30,6 @@ public final class Models {
     public record Cancel(UUID auctionId, String reason) { }
     public record PlaceBid(UUID auctionId, long amount) { }
     public record Bid(UUID bidId, long sequence, Long bidderId, String bidderName, long amount, Instant acceptedAt) { }
+    public record WinNotice(UUID auctionId, long auctionNumber, String title, long amount) { }
     public record BidReceipt(UUID bidId, long amount, Instant acceptedAt, long auctionVersion, Instant endAt, Auction auction) { }
 }

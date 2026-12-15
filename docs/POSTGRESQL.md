@@ -51,6 +51,7 @@ Bez instalowania pgAdmin: **Schemat-bazy.cmd** otwiera [gotowy diagram SVG](data
 | `auction` / `bid` | Aukcje, terminy i przyjęte oferty |
 | `auction_photo` | Zdjęcie przypisane FK do aukcji; bajty obrazu i metadane, centralnie na serwerze |
 | `auction_report` | Metadane automatycznych raportów |
+| `auction_win_ack` | Potwierdzenia powiadomień o wygranej |
 | `command_result` | Wyniki requestId, chroniące przed podwojeniem polecenia |
 | `auction_event` / `security_audit` | Transakcyjny audyt aukcji i operacji dotyczących kont |
 | `diagnostic_log` | Logi obu stron; `TASK_STARTED`, `TASK_FINISHED`, `REPORT_GENERATED` i inne zdarzenia |
