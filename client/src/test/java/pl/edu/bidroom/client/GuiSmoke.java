@@ -94,11 +94,70 @@ public final class GuiSmoke {
                 .filter(n -> n.path("title").asText().startsWith("Torba")).findFirst().orElseThrow().path("auctionId").asText());
             waitUntil(()->nodeExists("#photo-"+toteId),10);
             screenshot("02b-zaplanowane.png");
+            fx(()->{
+                Button openBtn=(Button)scene.lookup("#auction-"+toteId).lookup(".button");
+                openBtn.requestFocus();
+                openBtn.fire();
+                return null;
+            });
+            waitUntil(()->nodeExists(".back-button"),10);
+            TimeUnit.MILLISECONDS.sleep(150);
+            fx(()->{
+                Node activeNav=scene.lookup("#activeNav");
+                Node scheduledNav=scene.lookup("#scheduledNav");
+                long currentCount=scene.getRoot().lookupAll(".nav").stream()
+                    .filter(n->n.getPseudoClassStates().stream().anyMatch(pc->"current".equals(pc.getPseudoClassName()))).count();
+                if(currentCount!=1)throw new AssertionError("Powinna być zaznaczona dokładnie 1 zakładka, a jest: "+currentCount);
+                if(activeNav.isFocused())throw new AssertionError("Zakładka Aukcje przejęła niepożądany fokus po otwarciu aukcji z Zaplanowanych");
+                if(scheduledNav.getPseudoClassStates().stream().noneMatch(pc->"current".equals(pc.getPseudoClassName())))
+                    throw new AssertionError("Zakładka Zaplanowane powinna pozostać zaznaczona");
+                Button back=(Button)scene.getRoot().lookupAll(".back-button").stream().findFirst().orElseThrow();
+                back.fire();
+                return null;
+            });
+            waitUntil(()->nodeExists("#photo-"+toteId),10);
+            double scrollYBefore=fx(()->scene.lookup("#scroll").localToScene(0,0).getY());
+            double scrollWBefore=fx(()->((ScrollPane)scene.lookup("#scroll")).getViewportBounds().getWidth());
+            fx(()->{((Button)scene.lookup("#arenaNav")).fire();return null;});
+            waitUntil(()->nodeExists("#arenaGrid")&&arenaCardCount()>=2,10);
+            TimeUnit.MILLISECONDS.sleep(250);
+            double scrollYAfter=fx(()->scene.lookup("#scroll").localToScene(0,0).getY());
+            double scrollWAfter=fx(()->((ScrollPane)scene.lookup("#scroll")).getViewportBounds().getWidth());
+            if(Math.abs(scrollYAfter-scrollYBefore)>1.0)throw new AssertionError("Wejście do Areny przesunęło układ w pionie: "+scrollYBefore+" -> "+scrollYAfter);
+            if(Math.abs(scrollWAfter-scrollWBefore)>1.0)throw new AssertionError("Wejście do Areny przesunęło szerokość widoku: "+scrollWBefore+" -> "+scrollWAfter);
+            screenshot("02c-arena.png");
+            fx(()->{((Button)scene.lookup("#chatNav")).fire();return null;});
+            waitUntil(()->nodeExists("#chatPeerList")&&nodeExists("#globalChatPanel")&&nodeExists("#globalChatInput"),10);
+            fx(()->{
+                ((ToggleButton)scene.lookup("#globalChatEmoji")).fire();
+                ((TextField)scene.lookup("#globalChatInput")).setText("Test czatu 🔥");
+                ((Button)scene.lookup("#globalChatSend")).fire();
+                return null;
+            });
+            waitUntil(()->checkLabel("Test czatu 🔥"),10);
+            waitUntil(()->checkLabel("Pracownia projektowa"),10);
+            fx(()->{
+                Button peerBtn=(Button)scene.getRoot().lookupAll(".chat-peer-row").stream()
+                    .filter(n->n instanceof Button b&&b.getId()!=null&&b.getId().startsWith("chatPeer-"))
+                    .filter(n->n.lookupAll(".label").stream().anyMatch(l->l instanceof Label lb&&"Pracownia projektowa".equals(lb.getText())))
+                    .findFirst().orElseThrow();
+                peerBtn.fire();
+                return null;
+            });
+            waitUntil(()->checkLabel("Czat prywatny · Pracownia projektowa"),10);
+            fx(()->{
+                ((TextField)scene.lookup("#globalChatInput")).setText("Cześć prywatnie 😊");
+                ((Button)scene.lookup("#globalChatSend")).fire();
+                return null;
+            });
+            waitUntil(()->checkLabel("Cześć prywatnie 😊"),10);
+            TimeUnit.MILLISECONDS.sleep(200);
+            screenshot("02d-czat.png");
             fx(()->{((Button)scene.lookup("#activeNav")).fire();return null;});
             auction = publishTestAuction();
             waitUntil(()->nodeExists("#auction-"+auction),10);
             fx(()->{Node card=scene.lookup("#auction-"+auction);((Button)card.lookup(".button")).fire();return null;});
-            waitUntil(()->nodeExists("#bidSubmit"),10);TimeUnit.MILLISECONDS.sleep(300);screenshot("03-aukcja.png");
+            waitUntil(()->nodeExists("#bidSubmit")&&nodeExists("#auctionChatPanel"),10);TimeUnit.MILLISECONDS.sleep(300);screenshot("03-aukcja.png");
             if(Boolean.getBoolean("bidroom.layoutOnly")) {
                 var layout=fx(()->Map.of("outputScale",stage.getOutputScaleX(),"sceneWidth",scene.getWidth(),"sceneHeight",scene.getHeight(),"physicalTarget","1366x768","bidButtonPresent",scene.lookup("#bidSubmit")!=null));
                 if(System.getenv("BIDROOM_BOOTSTRAP_ADMIN_PASSWORD")!=null) {
@@ -160,19 +219,18 @@ public final class GuiSmoke {
             try(RpcConnection owner=connectOwner()) {many=publishTestAuction(owner,"Torba PK · historia wielu ofert",300);}
             for(int i=0;i<21;i++) gateway.bid(many,100+10L*i);
             try(RpcConnection admin=connectAs(System.getenv("BIDROOM_BOOTSTRAP_ADMIN_LOGIN"),System.getenv("BIDROOM_BOOTSTRAP_ADMIN_PASSWORD"))) {
-                admin.request("CANCEL_AUCTION",new Cancel(many,"Sprawdzono stronę historii ofert.")).checked();
+                admin.request("CANCEL_AUCTION",new Cancel(many,"Sprawdzono ciągłą historię ofert i wykres.")).checked();
             }
             click("#historyNav");
             waitUntil(()->nodeExists("#auction-"+many),10);
             fx(()->{((Button)scene.lookup("#auction-"+many).lookup(".button")).fire();return null;});
-            waitUntil(()->rows("#offerHistory")==20&&visible("#offersNext"),10);
-            if(visible("#offersPrevious")) throw new AssertionError("Historia pozwala cofnąć się przed pierwszą ofertę");
-            click("#offersNext");
-            waitUntil(()->rows("#offerHistory")==1&&!visible("#offersNext")&&visible("#offersPrevious"),5);
-            var last=fx(()->(Bid)((TableView<?>)scene.lookup("#offerHistory")).getItems().getFirst());
-            if(last.sequence()!=21) throw new AssertionError("Niewłaściwa oferta na drugiej stronie");
-            click("#offersPrevious");
-            waitUntil(()->rows("#offerHistory")==20&&visible("#offersNext"),5);
+            waitUntil(()->rows("#offerHistory")==21&&visible("#bidChartBox"),10);
+            if(visible("#offersPrevious")||visible("#offersNext")) throw new AssertionError("Historia ofert nie powinna dzielić ofert na osobne strony");
+            var firstBid=fx(()->(Bid)((TableView<?>)scene.lookup("#offerHistory")).getItems().getFirst());
+            var lastBid=fx(()->(Bid)((TableView<?>)scene.lookup("#offerHistory")).getItems().getLast());
+            if(firstBid.sequence()!=1||lastBid.sequence()!=21) throw new AssertionError("Ciągła lista ofert nie obejmuje pełnego zakresu 1–21");
+            TimeUnit.MILLISECONDS.sleep(200);
+            screenshot("05b-wiele-ofert.png");
         }
         private void adminScenario() throws Exception {
             click("#adminNav");
@@ -216,6 +274,15 @@ public final class GuiSmoke {
             click("#adminLogs");
             waitUntil(()->rows("#logTable")>0,10);
             screenshot("06-logi.png");
+
+            click("#adminChatLogs");
+            waitUntil(()->rows("#chatLogTable")>=2,10);
+            fx(()->{
+                ((TableView<?>)scene.lookup("#chatLogTable")).getSelectionModel().select(0);
+                return null;
+            });
+            TimeUnit.MILLISECONDS.sleep(200);
+            screenshot("06b-logi-czatu.png");
         }
         private static boolean descendingIds(TableView<?> table,String field) {
             var ids=table.getItems().stream().map(item->((com.fasterxml.jackson.databind.JsonNode)item).path(field).asLong()).toList();
@@ -247,6 +314,7 @@ public final class GuiSmoke {
             catch(Exception e){return false;}
         }
         private boolean nodeExists(String selector) { try{return fx(()->scene.lookup(selector)!=null);}catch(Exception e){return false;} }
+        private int arenaCardCount() { try{return fx(()->(int)scene.getRoot().lookupAll(".arena-card").stream().filter(n->!n.getStyleClass().contains("arena-skeleton")).count());}catch(Exception e){return 0;} }
         private DialogPane currentDialog() { return Window.getWindows().stream().filter(w->w.isShowing()&&w.getScene()!=null&&w.getScene().getRoot() instanceof DialogPane).map(w->(DialogPane)w.getScene().getRoot()).findFirst().orElseThrow(); }
         private boolean dialogPresent(String header) { try{return fx(()->{try{return currentDialog().getHeaderText().contains(header);}catch(Exception e){return false;}});}catch(Exception e){return false;} }
         private boolean checkLabel(String contains) { try{return fx(()->scene.getRoot().lookupAll(".label").stream().anyMatch(n->n instanceof Label l&&l.getText()!=null&&l.getText().contains(contains)));}catch(Exception e){return false;} }

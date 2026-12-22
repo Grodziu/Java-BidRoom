@@ -63,9 +63,9 @@ public final class AuctionRepository {
         List<Object> p=new ArrayList<>();
         if(Set.of("mine","mine_active","mine_drafts","mine_finished","bidding","bidding_active","won","won_unacked","won_acked","history").contains(view)) p.add(user.id());
         if(view.equals("history")) p.add(user.admin());
-        p.add("%"+query.toLowerCase(Locale.ROOT)+"%"); p.add(category); p.add(category); p.add(limit); p.add(offset);
+        p.add("%"+pl.edu.bidroom.server.service.AuthService.escapeLike(query.toLowerCase(Locale.ROOT))+"%"); p.add(category); p.add(category); p.add(limit); p.add(offset);
         String orderPrefix=view.equals("bidding")?"CASE a.status WHEN 'ACTIVE' THEN 0 WHEN 'SCHEDULED' THEN 1 ELSE 2 END, ":"";
-        return Sql.list(c,SELECT+"WHERE "+condition+" AND lower(a.title) LIKE ? AND (?='' OR a.category=?) ORDER BY "+orderPrefix+sort.sql+" LIMIT ? OFFSET ?",this::map,p.toArray());
+        return Sql.list(c,SELECT+"WHERE "+condition+" AND lower(a.title) LIKE ? ESCAPE '\\' AND (?='' OR a.category=?) ORDER BY "+orderPrefix+sort.sql+" LIMIT ? OFFSET ?",this::map,p.toArray());
     }
     public Map<String,Object> outcomeSummary(Connection c,UUID auctionId) throws SQLException {
         return Sql.one(c,"""

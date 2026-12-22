@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 host=${1:-${RENEWED_DOMAINS%% *}}
-[[ $host =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])$ ]] || exit 1
+[[ $host =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])$ && $host != *..* ]] || exit 1
 config=/etc/bidroom/server.env
 set -a
 source "$config"

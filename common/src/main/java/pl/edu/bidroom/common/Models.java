@@ -9,7 +9,6 @@ public final class Models {
         public boolean terminal() { return this == FINISHED || this == CANCELLED; }
     }
     public record User(Long id, String login, String displayName, String role, boolean enabled, UUID legacyId) {
-        public User(Long id,String login,String displayName,String role,boolean enabled) { this(id,login,displayName,role,enabled,null); }
         public boolean admin() { return "ADMIN".equals(role); }
     }
     public record Auction(UUID auctionId, Long ownerId, String ownerName, String title, String description,
@@ -32,4 +31,6 @@ public final class Models {
     public record Bid(UUID bidId, long sequence, Long bidderId, String bidderName, long amount, Instant acceptedAt) { }
     public record WinNotice(UUID auctionId, long auctionNumber, String title, long amount) { }
     public record BidReceipt(UUID bidId, long amount, Instant acceptedAt, long auctionVersion, Instant endAt, Auction auction) { }
+    public record ChatMessage(long id, UUID auctionId, Long recipientId, String recipientName, Long senderId, String senderName, boolean senderAdmin, String body, Instant createdAt) { }
+    public record ChatPeer(Long id, String login, String displayName, boolean admin, boolean online, Instant lastMessageAt) { }
 }

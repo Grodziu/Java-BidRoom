@@ -30,6 +30,10 @@ public final class PhotoTransfer {
             if(bytes.length==0||bytes.length>16384||out.size()+bytes.length>size)throw new IOException("Nieprawidłowy fragment zdjęcia.");out.writeBytes(bytes);
             if(part.path("nextOffset").asInt()!=out.size())throw new IOException("Niespójny fragment zdjęcia.");
         }
-        byte[] bytes=out.toByteArray();if(!HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)).equals(info.path("sha256").asText()))throw new IOException("Nieprawidłowa suma kontrolna zdjęcia.");return bytes;
+        byte[] bytes=out.toByteArray();
+        String computed=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        String expected=info.path("sha256").asText("");
+        if(!MessageDigest.isEqual(computed.getBytes(java.nio.charset.StandardCharsets.UTF_8),expected.getBytes(java.nio.charset.StandardCharsets.UTF_8)))throw new IOException("Nieprawidłowa suma kontrolna zdjęcia.");
+        return bytes;
     }
 }

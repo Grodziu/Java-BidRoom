@@ -1,6 +1,7 @@
 package pl.edu.bidroom.client.ui;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import javafx.animation.FadeTransition;
 import javafx.animation.PauseTransition;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -77,7 +78,12 @@ final class OutbidToast {
         popup.setMaxSize(390, StackPane.USE_PREF_SIZE);
         StackPane.setAlignment(popup, Pos.TOP_RIGHT);
         StackPane.setMargin(popup, new Insets(74, 23, 16, 16));
+        popup.setOpacity(0.0);
         host.getChildren().add(popup);
+        FadeTransition fadeIn = new FadeTransition(Duration.millis(160), popup);
+        fadeIn.setFromValue(0.0);
+        fadeIn.setToValue(1.0);
+        fadeIn.play();
 
         autoHide = new PauseTransition(Duration.seconds(12));
         autoHide.setOnFinished(e -> close());

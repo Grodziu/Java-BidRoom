@@ -17,7 +17,7 @@ Aktywny klaster leży w **`%USERPROFILE%/BidRoomData/postgres17-data`**, poza re
 | Administrator DB | `bidroom_admin`; osobny sekret `BIDROOM_DB_ADMIN_PASSWORD` |
 | Administrator aplikacji | login `administrator`; osobne hasło `BIDROOM_BOOTSTRAP_ADMIN_PASSWORD` |
 
-To trzy różne role/hasła. Konto aplikacji nie loguje się do pgAdmin; pgAdmin używa konta PostgreSQL. Na każdym nowym komputerze dewelopera skrypty generują własne sekrety. Nie przepisuj hasła Piotra i nie dodawaj tego pliku do GitHuba. Pełna wartość hasła może kończyć się znakiem `=` — jest częścią hasła.
+To trzy różne role/hasła. Konto aplikacji nie loguje się do pgAdmin; pgAdmin używa konta PostgreSQL. Na każdym nowym stanowisku skrypty generują własne losowe sekrety. Nie udostępniaj pliku `server-secrets.json` i nie dodawaj go do repozytorium Git. Pełna wartość hasła może kończyć się znakiem `=` — jest częścią hasła.
 
 ## Najprostszy podgląd bez dodatkowych programów
 

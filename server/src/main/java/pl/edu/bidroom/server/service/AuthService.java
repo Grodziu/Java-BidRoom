@@ -13,6 +13,7 @@ import static pl.edu.bidroom.common.BusinessException.require;
 
 public final class AuthService {
     public static final long ADMIN_LOCK=710001L;
+    private static final int MAX_SESSIONS_PER_USER=16;
     private final Database db;
     private final Clock clock;
     private final PasswordHasher passwords=new PasswordHasher();
@@ -29,9 +30,26 @@ public final class AuthService {
         PasswordHasher.Hash hash=passwords.create(input.password());
         return db.transaction(c -> insert(c,login,display,hash,"USER",null));
     }
-    public void bootstrap(String login,String password) throws Exception {
+    public void bootstrap(String login,String password,boolean syncExistingPassword) throws Exception {
         if(login==null||password==null) return;
         String normalized=login(login);
+        record AdminHash(long id,PasswordHasher.Hash hash) { }
+        if(syncExistingPassword) {
+            AdminHash existing=db.read(c -> Sql.one(c,"SELECT id,password_hash,password_salt,password_iterations FROM app_user WHERE login_normalized=? AND role='ADMIN' AND enabled",
+                r -> new AdminHash(r.getLong("id"),new PasswordHasher.Hash(r.getBytes("password_hash"),r.getBytes("password_salt"),r.getInt("password_iterations"))),normalized));
+            if(existing!=null) {
+                if(!passwords.matches(password,existing.hash())) {
+                    PasswordHasher.Hash updated=passwords.create(password);
+                    db.transaction(c -> {
+                        Sql.advisory(c,ADMIN_LOCK);
+                        Sql.update(c,"UPDATE app_user SET password_hash=?,password_salt=?,password_iterations=?,updated_at=? WHERE id=?",
+                            updated.value(),updated.salt(),updated.iterations(),clock.instant(),existing.id());
+                        return null;
+                    });
+                }
+                return;
+            }
+        }
         if(db.read(c -> Sql.one(c,"SELECT id FROM app_user WHERE role='ADMIN' AND enabled",r->r.getLong(1)))!=null) return;
         PasswordHasher.Hash hash=passwords.create(password);
         db.transaction(c -> {
@@ -46,10 +64,20 @@ public final class AuthService {
         Stored saved=db.read(c -> Sql.one(c,"SELECT * FROM app_user WHERE login_normalized=? AND NOT demo_seller",r -> new Stored(map(r),new PasswordHasher.Hash(r.getBytes("password_hash"),r.getBytes("password_salt"),r.getInt("password_iterations"))),login));
         boolean matches=passwords.matches(input.password(),saved==null?dummy:saved.hash());
         require(saved!=null&&matches&&saved.user().enabled(),"INVALID_CREDENTIALS","Nieprawidłowy login lub hasło.");
-        sweep(); require(sessions.size()<1024,"CAPACITY_REACHED","Limit sesji. Spróbuj później.");
+        sweep();
+        evictExcessUserSessions(saved.user().id());
+        require(sessions.size()<1024,"CAPACITY_REACHED","Limit sesji. Spróbuj później.");
         byte[] bytes=new byte[32];random.nextBytes(bytes);String token=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         Instant now=clock.instant();sessions.put(token,new Session(saved.user().id(),now,now));
         return new Login(token,saved.user(),now.plus(Duration.ofMinutes(30)));
+    }
+    private void evictExcessUserSessions(Long userId) {
+        List<Map.Entry<String,Session>> owned=sessions.entrySet().stream()
+            .filter(e->userId.equals(e.getValue().user()))
+            .sorted(Comparator.comparing(e->e.getValue().created()))
+            .toList();
+        int removeCount=owned.size()-(MAX_SESSIONS_PER_USER-1);
+        for(int i=0;i<removeCount;i++) sessions.remove(owned.get(i).getKey());
     }
     public User authenticate(String token) throws Exception {
         require(token!=null,"AUTH_REQUIRED","Zaloguj się, aby kontynuować.");
@@ -133,8 +161,12 @@ public final class AuthService {
 
     public List<User> users(Connection c,String query,UserOrder order,boolean descending,int offset,int limit) throws SQLException {
         String direction=descending?" DESC":" ASC";
-        return Sql.list(c,"SELECT * FROM app_user WHERE login_normalized LIKE ? ORDER BY "+order.column+direction
-            +", id ASC LIMIT ? OFFSET ?",AuthService::map,"%"+query.toLowerCase(Locale.ROOT)+"%",limit,offset);
+        String pattern="%"+escapeLike(query.toLowerCase(Locale.ROOT))+"%";
+        return Sql.list(c,"SELECT * FROM app_user WHERE login_normalized LIKE ? ESCAPE '\\' ORDER BY "+order.column+direction
+            +", id ASC LIMIT ? OFFSET ?",AuthService::map,pattern,limit,offset);
+    }
+    public static String escapeLike(String raw) {
+        return raw==null?"":raw.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");
     }
     private User insert(Connection c,String login,String display,PasswordHasher.Hash hash,String role,Long actor) throws SQLException {
         UUID legacy=UUID.randomUUID();Instant now=clock.instant();Long id;
@@ -147,5 +179,43 @@ public final class AuthService {
     }
     private static User map(ResultSet r) throws SQLException { return new User(r.getLong("id"),r.getString("login_normalized"),r.getString("display_name"),r.getString("role"),r.getBoolean("enabled"),r.getObject("legacy_uuid",UUID.class)); }
     public static String login(String value) { require(value!=null&&value.matches("[A-Za-z0-9._-]{3,32}"),"VALIDATION_ERROR","Login: 3–32 litery ASCII, cyfry lub . _ -");return value.toLowerCase(Locale.ROOT); }
-    public static String text(String value,int min,int max,String label) { require(value!=null&&value.strip().length()>=min&&value.strip().length()<=max,"VALIDATION_ERROR",label+": od "+min+" do "+max+" znaków.");return value.strip(); }
+    public static String text(String value,int min,int max,String label) {
+        require(value!=null,"VALIDATION_ERROR",label+": od "+min+" do "+max+" znaków.");
+        String clean=value.strip();
+        require(clean.length()>=min&&clean.length()<=max,"VALIDATION_ERROR",label+": od "+min+" do "+max+" znaków.");
+        require(!containsForbiddenControls(clean,false),"VALIDATION_ERROR",label+": zawiera niedozwolone znaki sterujące.");
+        return clean;
+    }
+    public static String multilineText(String value,int min,int max,String label) {
+        require(value!=null,"VALIDATION_ERROR",label+": od "+min+" do "+max+" znaków.");
+        String normalized=value.replace("\r\n","\n").replace('\r','\n').strip();
+        require(normalized.length()>=min&&normalized.length()<=max,"VALIDATION_ERROR",label+": od "+min+" do "+max+" znaków.");
+        require(!containsForbiddenControls(normalized,true),"VALIDATION_ERROR",label+": zawiera niedozwolone znaki sterujące.");
+        return normalized;
+    }
+    public static boolean containsForbiddenControls(String s,boolean allowNewlineAndTab) {
+        for(int i=0;i<s.length();i++) {
+            char c=s.charAt(i);
+            if(c=='\u0000'||c=='\u007F'||isBidiControl(c)) return true;
+            if(c<0x20) {
+                if(allowNewlineAndTab&&(c=='\n'||c=='\t')) continue;
+                return true;
+            }
+        }
+        return false;
+    }
+    public static String sanitizeSingleLine(String raw,int maxLen) {
+        if(raw==null) return "";
+        StringBuilder sb=new StringBuilder(Math.min(raw.length(),maxLen));
+        for(int i=0;i<raw.length()&&sb.length()<maxLen;i++) {
+            char c=raw.charAt(i);
+            if(c=='\u0000'||c=='\u007F'||isBidiControl(c)) continue;
+            if(c=='\r'||c=='\n'||c=='\t') sb.append(' ');
+            else if(c>=0x20) sb.append(c);
+        }
+        return sb.toString().strip();
+    }
+    public static boolean isBidiControl(char c) {
+        return (c>=0x202A&&c<=0x202E)||(c>=0x2066&&c<=0x2069)||c==0x200E||c==0x200F||c==0x061C;
+    }
 }

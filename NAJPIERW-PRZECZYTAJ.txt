@@ -25,10 +25,7 @@ Po zmianach: scripts/build-project.ps1, potem restart serwera/klienta.
 BAZA: Baza-BidRoom.cmd otwiera psql. Schemat-bazy.cmd pokazuje diagram.
 pgAdmin i rekordy: docs/POSTGRESQL.md. Baza i zdjęcia są po stronie serwera.
 
-WDROŻENIE: docs/HANDOFF.md, następnie docs/DEPLOYMENT.md.
-Komputery NIE muszą być w jednej sieci. Muszą osiągać jeden serwer TCP/TLS.
-Do pokazu przez Internet przygotowany jest wariant VPS.
-Lokalny instalator łączy się z własnym komputerem.
-Po wdrożeniu budujesz instalator z adresem serwera i przekazujesz go uczestnikom.
-
-Pełny stan wykonanych testów: docs/VALIDATION_RESULTS.md.
+WDROŻENIE I SIEĆ: docs/DEPLOYMENT.md oraz docs/RUNNING.md.
+W sieci lokalnej (Wi-Fi/LAN) klient automatycznie wykrywa serwer przez UDP 5002.
+Do udostępnienia przez Internet przygotowany jest wariant VPS z TLS 1.2/1.3.
+Lokalny instalator łączy się domyślnie z lokalnym serwerem; przy wdrożeniu buduje się go ze stałym adresem serwera.

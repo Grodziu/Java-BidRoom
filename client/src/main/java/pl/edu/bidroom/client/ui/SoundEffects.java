@@ -13,7 +13,6 @@ final class SoundEffects implements AutoCloseable {
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final AtomicBoolean enabled = new AtomicBoolean(false);
 
-    boolean isEnabled() { return enabled.get(); }
     void setEnabled(boolean value) { enabled.set(value); }
 
     void playBid() { play(new double[][]{{660, 70}, {880, 90}}); }

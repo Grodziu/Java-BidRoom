@@ -1,67 +1,77 @@
 package pl.edu.bidroom.client.ui;
 
 import javafx.animation.FadeTransition;
+import javafx.animation.Interpolator;
 import javafx.animation.KeyFrame;
+import javafx.animation.KeyValue;
 import javafx.animation.Timeline;
 import javafx.beans.binding.Bindings;
+import javafx.beans.property.DoubleProperty;
+import javafx.beans.property.SimpleDoubleProperty;
 import javafx.beans.value.ObservableDoubleValue;
 import javafx.css.PseudoClass;
 import javafx.geometry.Pos;
-import javafx.geometry.Side;
+import javafx.scene.Cursor;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
-import javafx.scene.layout.Background;
-import javafx.scene.layout.BackgroundImage;
-import javafx.scene.layout.BackgroundPosition;
-import javafx.scene.layout.BackgroundRepeat;
-import javafx.scene.layout.BackgroundSize;
+import javafx.scene.image.ImageView;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Pane;
 import javafx.scene.layout.Priority;
-import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.shape.Rectangle;
 import javafx.util.Duration;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
 
 final class ShopLookbook extends HBox {
-    private record Slide(Image image, String heading, String copy, String description, double hPos, double vPos) { }
-    private static final BackgroundSize COVER = new BackgroundSize(
-        BackgroundSize.AUTO, BackgroundSize.AUTO, false, false, false, true);
+    private record Slide(Image image, String heading, String copy, String description) { }
+
     private static final PseudoClass COMPACT = PseudoClass.getPseudoClass("compact");
     private static final PseudoClass ACTIVE_DOT = PseudoClass.getPseudoClass("active");
     private static final List<Slide> SLIDES = List.of(
         slide("lookbook-093.jpg", "Kolekcja PK",
             "Bluzy, czapki, kubki i akcesoria w aukcjach demonstracyjnych Sklepu PK.",
-            "Torba, czapka, kubek i bluza z kolekcji Politechniki Krakowskiej", 0.50, 0.30),
+            "Torba, czapka, kubek i bluza z kolekcji Politechniki Krakowskiej"),
         slide("lookbook-028.jpg", "Licytacje na żywo",
             "Każda oferta poniżej 60 sekund uruchamia dogrywkę i wydłuża czas do +30 s.",
-            "Granatowa czapka i szara bluza Politechniki Krakowskiej", 0.50, 0.24),
+            "Granatowa czapka i szara bluza Politechniki Krakowskiej"),
         slide("pk-pattern.png", "Politechnika Krakowska",
             "Projekt studencki Java 21 · wielowątkowe automaty aukcji, TCP/TLS i PostgreSQL.",
-            "Kolorowy wzór techniczny Politechniki Krakowskiej", 0.50, 0.48),
+            "Kolorowy wzór techniczny Politechniki Krakowskiej"),
         slide("pk-layout-reference.png", "Wystaw własny przedmiot",
             "Dodaj zdjęcie, określ cenę wywoławczą i śledź wykres ofert w czasie rzeczywistym.",
-            "Granatowa kompozycja wizualna Politechniki Krakowskiej", 0.68, 0.50)
+            "Granatowa kompozycja wizualna Politechniki Krakowskiej")
     );
 
-    private final Region picture = new Region();
+    private final StackPane picture = new StackPane();
+    private final Pane panCanvas = new Pane();
+    private final ImageView backView = new ImageView();
+    private final ImageView frontView = new ImageView();
+    private final DoubleProperty panRatio = new SimpleDoubleProperty(0.0);
     private final Label title = new Label();
     private final Label description = new Label();
     private final Label position = new Label();
     private final List<Button> dots = new ArrayList<>();
-    private final Timeline rotation = new Timeline(new KeyFrame(Duration.seconds(7), event -> move(1, true)));
-    private final Button pause = control("||", "Wstrzymaj zmianę zdjęć");
+    private final Button pause = control("||", "Wstrzymaj ruch i zmianę zdjęć");
+    private Timeline panTimeline;
+    private FadeTransition activeFade;
     private int index;
     private boolean playing = true;
+    private boolean hovered;
+    private double backRatio;
 
-    ShopLookbook(ObservableDoubleValue viewportHeight) {
+    ShopLookbook(ObservableDoubleValue viewportHeight, BiConsumer<Image, String> onZoom) {
         setId("shopLookbook");
         getStyleClass().add("shop-hero");
         setMinWidth(0);
         setAlignment(Pos.CENTER_LEFT);
+
         title.getStyleClass().add("shop-title");
         title.setWrapText(true);
         description.getStyleClass().add("shop-copy");
@@ -94,11 +104,25 @@ final class ShopLookbook extends HBox {
         copy.setPrefWidth(340);
         copy.setMaxWidth(420);
 
-        picture.setMinSize(120, 110);
-        picture.setPrefWidth(540);
-        picture.prefHeightProperty().bind(Bindings.createDoubleBinding(
-            () -> Math.clamp(viewportHeight.get() * 0.26, 112, 184), viewportHeight));
-        picture.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        configurePanImage(backView);
+        configurePanImage(frontView);
+        backView.setVisible(false);
+
+        panCanvas.setMinSize(0, 0);
+        panCanvas.setPrefSize(0, 0);
+        panCanvas.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        panCanvas.getChildren().addAll(backView, frontView);
+
+        picture.getStyleClass().add("shop-pan-viewport");
+        picture.setMinSize(160, 118);
+        picture.setPrefWidth(560);
+        var heroHeight = Bindings.createDoubleBinding(
+            () -> Math.clamp(viewportHeight.get() * 0.27, 124, 206), viewportHeight);
+        picture.prefHeightProperty().bind(heroHeight);
+        picture.maxHeightProperty().bind(heroHeight);
+        picture.setMaxWidth(Double.MAX_VALUE);
+        picture.getChildren().add(panCanvas);
+
         Rectangle clip = new Rectangle();
         clip.widthProperty().bind(picture.widthProperty());
         clip.heightProperty().bind(picture.heightProperty());
@@ -106,28 +130,97 @@ final class ShopLookbook extends HBox {
         clip.setArcHeight(24);
         picture.setClip(clip);
         HBox.setHgrow(picture, Priority.ALWAYS);
+
+        panRatio.addListener((obs, oldVal, newVal) -> syncViewPosition(frontView, newVal.doubleValue()));
+        picture.widthProperty().addListener((obs, oldVal, newVal) -> syncBothViews());
+        picture.heightProperty().addListener((obs, oldVal, newVal) -> syncBothViews());
+
+        if (onZoom != null) {
+            picture.setCursor(Cursor.HAND);
+            Tooltip.install(picture, new Tooltip("Kliknij, aby powiększyć pełne zdjęcie"));
+            picture.setOnMouseClicked(event -> {
+                Slide current = SLIDES.get(index);
+                onZoom.accept(current.image(), current.heading());
+            });
+        }
+
         getChildren().addAll(copy, picture);
         widthProperty().addListener((observable, oldWidth, current) ->
             pseudoClassStateChanged(COMPACT, current.doubleValue() < 760));
 
-        rotation.setCycleCount(Timeline.INDEFINITE);
+        setOnMouseEntered(event -> hovered = true);
+        setOnMouseExited(event -> hovered = false);
+
         pause.setOnAction(event -> setPlaying(!playing));
         previous.setOnAction(event -> step(-1));
         next.setOnAction(event -> step(1));
         move(0, false);
-        rotation.play();
     }
 
-    private static Slide slide(String image, String heading, String copy, String description, double hPos, double vPos) {
+    private static void configurePanImage(ImageView view) {
+        view.setManaged(false);
+        view.setPreserveRatio(true);
+        view.setSmooth(true);
+        view.setLayoutX(0);
+        view.setLayoutY(0);
+    }
+
+    private void syncBothViews() {
+        syncViewPosition(frontView, panRatio.get());
+        if (backView.isVisible()) syncViewPosition(backView, backRatio);
+    }
+
+    private void syncViewPosition(ImageView view, double ratio) {
+        Image img = view.getImage();
+        double boxW = picture.getWidth();
+        double boxH = picture.getHeight();
+        if (img == null || img.getWidth() <= 0 || img.getHeight() <= 0 || boxW <= 0 || boxH <= 0) return;
+        double scale = Math.max(boxW / img.getWidth(), boxH / img.getHeight());
+        double renderW = img.getWidth() * scale;
+        double renderH = img.getHeight() * scale;
+        view.setFitWidth(renderW);
+        view.setFitHeight(renderH);
+        double overflowX = Math.max(0, renderW - boxW);
+        double overflowY = Math.max(0, renderH - boxH);
+        double clamped = Math.clamp(ratio, 0.0, 1.0);
+        view.setTranslateX(-overflowX * clamped);
+        view.setTranslateY(-overflowY * clamped);
+    }
+
+    private void startPan(double fromRatio, double toRatio) {
+        if (panTimeline != null) {
+            panTimeline.stop();
+            panTimeline = null;
+        }
+        panRatio.set(fromRatio);
+        syncViewPosition(frontView, fromRatio);
+        panTimeline = new Timeline(
+            new KeyFrame(Duration.ZERO, new KeyValue(panRatio, fromRatio)),
+            new KeyFrame(Duration.millis(600), new KeyValue(panRatio, fromRatio)),
+            new KeyFrame(Duration.seconds(8.6), new KeyValue(panRatio, toRatio, Interpolator.EASE_BOTH)),
+            new KeyFrame(Duration.seconds(9.6), new KeyValue(panRatio, toRatio))
+        );
+        panTimeline.setOnFinished(event -> {
+            if (!playing) return;
+            if (hovered) {
+                startPan(toRatio, toRatio > 0.5 ? 0.0 : 1.0);
+            } else {
+                move(1, true);
+            }
+        });
+        if (playing) panTimeline.play();
+    }
+
+    private static Slide slide(String image, String heading, String copy, String description) {
         return new Slide(
             new Image(ShopLookbook.class.getResource("/ui/assets/pk-shop/" + image).toExternalForm()),
-            heading, copy, description, hPos, vPos);
+            heading, copy, description);
     }
 
     private static Button control(String text, String label) {
         Button button = new Button(text);
         button.setAccessibleText(label);
-        button.setTooltip(new javafx.scene.control.Tooltip(label));
+        button.setTooltip(new Tooltip(label));
         button.getStyleClass().add("shop-control");
         return button;
     }
@@ -136,12 +229,10 @@ final class ShopLookbook extends HBox {
         if (target == index) return;
         index = target;
         applySlide(true);
-        if (playing) rotation.playFromStart();
     }
 
     private void step(int direction) {
         move(direction, true);
-        if (playing) rotation.playFromStart();
     }
 
     private void move(int direction, boolean animate) {
@@ -151,10 +242,36 @@ final class ShopLookbook extends HBox {
 
     private void applySlide(boolean animate) {
         Slide slide = SLIDES.get(index);
-        BackgroundPosition pos = new BackgroundPosition(
-            Side.LEFT, slide.hPos(), true, Side.TOP, slide.vPos(), true);
-        picture.setBackground(new Background(new BackgroundImage(
-            slide.image(), BackgroundRepeat.NO_REPEAT, BackgroundRepeat.NO_REPEAT, pos, COVER)));
+        if (activeFade != null) {
+            activeFade.stop();
+            activeFade = null;
+        }
+        Image previousImage = frontView.getImage();
+        double previousRatio = panRatio.get();
+        if (animate && previousImage != null && previousImage != slide.image()) {
+            backRatio = previousRatio;
+            backView.setImage(previousImage);
+            syncViewPosition(backView, backRatio);
+            backView.setVisible(true);
+
+            frontView.setImage(slide.image());
+            startPan(0.0, 1.0);
+            frontView.setOpacity(0.25);
+            activeFade = new FadeTransition(Duration.millis(240), frontView);
+            activeFade.setFromValue(0.25);
+            activeFade.setToValue(1.0);
+            activeFade.setOnFinished(e -> {
+                backView.setImage(null);
+                backView.setVisible(false);
+            });
+            activeFade.play();
+        } else {
+            backView.setImage(null);
+            backView.setVisible(false);
+            frontView.setImage(slide.image());
+            frontView.setOpacity(1.0);
+            startPan(0.0, 1.0);
+        }
         picture.setAccessibleText(slide.description());
         title.setText(slide.heading());
         description.setText(slide.copy());
@@ -162,26 +279,24 @@ final class ShopLookbook extends HBox {
         for (int i = 0; i < dots.size(); i++) {
             dots.get(i).pseudoClassStateChanged(ACTIVE_DOT, i == index);
         }
-        if (animate) {
-            FadeTransition fade = new FadeTransition(Duration.millis(220), picture);
-            fade.setFromValue(0.68);
-            fade.setToValue(1.0);
-            fade.play();
-        }
     }
 
     private void setPlaying(boolean value) {
         playing = value;
-        String label = value ? "Wstrzymaj zmianę zdjęć" : "Wznów zmianę zdjęć";
+        String label = value ? "Wstrzymaj ruch i zmianę zdjęć" : "Wznów ruch i zmianę zdjęć";
         pause.setText(value ? "||" : "▶");
         pause.setAccessibleText(label);
         pause.getTooltip().setText(label);
-        if (value) rotation.playFromStart();
-        else rotation.pause();
+        if (panTimeline != null) {
+            if (value) panTimeline.play();
+            else panTimeline.pause();
+        }
     }
 
     void stop() {
-        rotation.stop();
+        if (panTimeline != null) panTimeline.stop();
+        if (activeFade != null) activeFade.stop();
         picture.prefHeightProperty().unbind();
+        picture.maxHeightProperty().unbind();
     }
 }

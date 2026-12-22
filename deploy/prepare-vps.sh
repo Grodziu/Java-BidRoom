@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ $(id -u) == 0 ]] || { echo 'Uruchom przez sudo.' >&2; exit 1; }
 host=${1:-}
-[[ $host =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])$ && $host == *.* ]] || { echo 'Podaj publiczną nazwę DNS serwera.' >&2; exit 1; }
+[[ $host =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])$ && $host == *.* && $host != *..* ]] || { echo 'Podaj publiczną nazwę DNS serwera.' >&2; exit 1; }
 command -v docker >/dev/null && docker compose version >/dev/null
 command -v openssl >/dev/null && command -v certbot >/dev/null
 project=$(cd "$(dirname "$0")/.." && pwd)

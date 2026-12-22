@@ -4,7 +4,7 @@ Projekt działa na Windows x64 z Java 21 i PostgreSQL 17. Interfejs to JavaFX 21
 
 ## Przygotowanie i budowanie
 
-Skrót dla nowego dewelopera: **0-Przygotuj-projekt.cmd**, następnie **1-Start-serwera.cmd** → komunikat **SERWER GOTOWY** → **2-Start-klienta.cmd**. Szczegóły przekazania: [HANDOFF](HANDOFF.md), [IntelliJ](INTELLIJ.md), [PostgreSQL](POSTGRESQL.md).
+Skrót startowy: **0-Przygotuj-projekt.cmd**, następnie **1-Start-serwera.cmd** → komunikat **SERWER GOTOWY** → **2-Start-klienta.cmd**. Szczegóły konfiguracji: [IntelliJ](INTELLIJ.md), [PostgreSQL](POSTGRESQL.md), [Wdrożenie](DEPLOYMENT.md).
 
 W PowerShell, w katalogu projektu:
 

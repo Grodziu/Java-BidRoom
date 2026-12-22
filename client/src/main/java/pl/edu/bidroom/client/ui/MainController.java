@@ -7,10 +7,15 @@ import javafx.beans.binding.Bindings;
 import javafx.css.PseudoClass;
 import javafx.fxml.FXML;
 import javafx.geometry.*;
+import javafx.scene.Cursor;
 import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.*;
 import javafx.stage.*;
 import javafx.util.Duration;
@@ -26,17 +31,30 @@ import java.util.function.*;
 
 public final class MainController {
     @FXML private StackPane root;
-    @FXML private VBox sidebar,content;
+    @FXML private VBox sidebar,content,rightChatHost;
+    @FXML private HBox messageBar;
     @FXML private ScrollPane scroll,sidebarPane;
     @FXML private Label screenTitle,userName,connectionLabel,message;
-    @FXML private Button activeNav,arenaNav,scheduledNav,biddingNav,wonNav,mineNav,historyNav,adminNav,logoutButton;
-    @FXML private ToggleButton themeToggle,soundToggle;
+    @FXML private Button activeNav,arenaNav,scheduledNav,biddingNav,wonNav,mineNav,historyNav,chatNav,adminNav,logoutButton;
+    @FXML private ToggleButton themeToggle,soundToggle,chatDockToggle;
     private PhotoViews photos;private ClientGateway gateway;private Stage stage;private Timeline ticker;private Long visibleUser;
     private ShopLookbook lookbook;
     private ArenaView arenaView;
+    private ChatRoomView chatRoomView;
+    private RightChatDock rightChatDock;
+    private Boolean chatDockUserPref;
+    private ChatPanel auctionChat;
+    private int unreadGlobalChat;
+    private final Map<Long,Integer> unreadDirectChat = new HashMap<>();
     private final LinkedHashSet<UUID> arenaIds = new LinkedHashSet<>();
+    private final Map<String,List<Auction>> catalogCache = new HashMap<>();
+    private final Map<UUID,Auction> knownAuctions = new LinkedHashMap<>();
+    private List<Auction> lastRenderedCatalog = List.of();
     private String preferredSort = "ENDING_SOON";
+    private String previousView = "active";
     private WinNotifications wins;
+    private WinCelebrationOverlay winCelebration;
+    private final Set<UUID> celebratedWins = new HashSet<>();
     private OutbidToast outbidToast;
     private final SoundEffects sounds = new SoundEffects();
     private static final PseudoClass SELECTED_NAV = PseudoClass.getPseudoClass("current");
@@ -44,6 +62,8 @@ public final class MainController {
     private String view="login",catalogQueryView="active";private int generation,catalogOffset;private boolean loading,bidAwaiting;
     private boolean catalogRefreshQueued;
     private ServerMonitor monitor;
+    private AdminLogsView adminLogsView;
+    private AdminChatLogsView adminChatLogsView;
     private Label reportStatus;private boolean reportReady,reportLoading;private long lastReport;
     private TextField search,amount;private ComboBox<String> category,sortBox;private TilePane cards;private HBox pagination;
     private FlowPane statsBar;
@@ -53,7 +73,12 @@ public final class MainController {
     private Auction selected;private Label price,status,time,minimum,leader,ending,watchersLabel,overtimeBadge,extendFlash;
     private ProgressBar timeBar;
     private FlowPane quickBids;
-    private PauseTransition flashHide;
+    private PauseTransition flashHide,messageAutoHide,searchDebounce,delayedNotice;
+    private enum DetailUrgency { NONE, NORMAL, OVERTIME, CRITICAL }
+    private DetailUrgency detailUrgency = DetailUrgency.NONE;
+    private double lastDetailProgress = -1.0;
+    private Boolean lastOnlineHeader,lastUserVisible,lastAdminVisible,lastBidDisabled;
+    private String lastWatchersText = "",lastTimeText = "";
     private BidChart bidChart;
     private OfferHistory offers;
     private boolean wasOnline;
@@ -68,7 +93,8 @@ public final class MainController {
     private static final DateTimeFormatter LOG_DATE=DateTimeFormatter.ofPattern("dd.MM HH:mm:ss.SSS").withZone(ZONE);
     public void initializeGateway(ClientGateway gateway,Stage stage) {
         this.gateway=gateway;this.photos=new PhotoViews(gateway);this.stage=stage;
-        wins = new WinNotifications(root,gateway,this::openAuction,sounds::playWin);
+        winCelebration = new WinCelebrationOverlay(root);
+        wins = new WinNotifications(root,gateway,this::openAuction,this::celebrateWin);
         outbidToast = new OutbidToast(root,this::openAuction);
         ClientPreferences prefs = gateway.preferences();
         preferredSort = prefs.catalogSort();
@@ -94,12 +120,40 @@ public final class MainController {
             });
         }
         sidebarPane.viewportBoundsProperty().addListener((o,old,bounds)->sidebar.setMinHeight(bounds.getHeight()));
+        if (messageBar != null) {
+            StackPane.setMargin(messageBar, new Insets(0, 20, 14, 20));
+            messageBar.visibleProperty().bind(message.textProperty().isNotEmpty());
+            messageBar.managedProperty().bind(messageBar.visibleProperty());
+        }
         message.visibleProperty().bind(message.textProperty().isNotEmpty());
         message.managedProperty().bind(message.visibleProperty());
         sidebarPane.managedProperty().bind(sidebarPane.visibleProperty());
         logoutButton.managedProperty().bind(logoutButton.visibleProperty());
         adminNav.managedProperty().bind(adminNav.visibleProperty());
         userName.managedProperty().bind(userName.visibleProperty());
+        for (Button nav : List.of(activeNav,arenaNav,scheduledNav,biddingNav,wonNav,mineNav,historyNav,chatNav,adminNav)) {
+            if (nav != null) nav.setFocusTraversable(false);
+        }
+        if (chatDockToggle != null) chatDockToggle.managedProperty().bind(chatDockToggle.visibleProperty());
+        if (rightChatHost != null) {
+            rightChatDock = new RightChatDock(gateway, this::message, this::openDirectChatFromDock, this::closeChatDock);
+            VBox.setVgrow(rightChatDock, Priority.ALWAYS);
+            rightChatHost.getChildren().setAll(rightChatDock);
+        }
+        root.sceneProperty().addListener((o, oldScene, newScene) -> {
+            if (newScene != null) {
+                newScene.widthProperty().addListener((wo, oldW, newW) -> syncRightChatDock());
+                Platform.runLater(this::syncRightChatDock);
+            }
+        });
+        installSmoothScroll();
+        installKeyboardShortcuts();
+        if (stage != null) {
+            stage.showingProperty().addListener((o, was, showing) -> {
+                if (showing) Platform.runLater(() -> WindowTitleBar.apply(stage, !isLightTheme()));
+            });
+            if (stage.isShowing()) Platform.runLater(() -> WindowTitleBar.apply(stage, !isLightTheme()));
+        }
         syncHeader(gateway.user());
         content.setMinWidth(0);showLogin(false);
         ticker=new Timeline(new KeyFrame(Duration.millis(250),event->tick()));ticker.setCycleCount(Timeline.INDEFINITE);ticker.play();
@@ -107,12 +161,80 @@ public final class MainController {
     public void stop() {
         if(ticker!=null)ticker.stop();
         if(flashHide!=null)flashHide.stop();
+        if(messageAutoHide!=null)messageAutoHide.stop();
+        if(searchDebounce!=null)searchDebounce.stop();
+        if(delayedNotice!=null)delayedNotice.stop();
+        if(adminLogsView!=null)adminLogsView.dispose();
+        if(adminChatLogsView!=null)adminChatLogsView.dispose();
+        if(winCelebration!=null)winCelebration.stop();
         if(photos!=null)photos.close();
         if(wins!=null)wins.close();
         if(outbidToast!=null)outbidToast.close();
         sounds.close();
         stopArena();
         stopLookbook();
+    }
+
+    private void installSmoothScroll() {
+        scroll.addEventFilter(ScrollEvent.SCROLL, event -> {
+            if (event.getDeltaY() == 0 || event.isControlDown() || isInsideNestedScrollable(event.getTarget())) return;
+            double contentHeight = content.getBoundsInLocal().getHeight();
+            double viewportHeight = scroll.getViewportBounds().getHeight();
+            double scrollable = contentHeight - viewportHeight;
+            if (scrollable <= 1) return;
+            double step = -event.getDeltaY() * 2.2 / scrollable;
+            scroll.setVvalue(Math.clamp(scroll.getVvalue() + step, 0.0, 1.0));
+            event.consume();
+        });
+    }
+
+    private boolean isInsideNestedScrollable(Object target) {
+        if (!(target instanceof Node node)) return false;
+        for (Node cur = node; cur != null; cur = cur.getParent()) {
+            if (cur instanceof TableView<?> || cur instanceof TextArea || cur instanceof ListView<?>
+                || (cur instanceof ScrollPane && cur != scroll)) return true;
+        }
+        return false;
+    }
+
+    private void installKeyboardShortcuts() {
+        root.sceneProperty().addListener((obs, oldScene, scene) -> {
+            if (scene == null) return;
+            scene.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
+                if (gateway.user() == null) return;
+                if (event.getCode() == KeyCode.ESCAPE && view.equals("detail")) {
+                    navigateBack();
+                    event.consume();
+                } else if (event.isControlDown() && event.getCode() == KeyCode.F && isCatalog() && search != null) {
+                    search.requestFocus();
+                    search.selectAll();
+                    event.consume();
+                } else if (event.getCode() == KeyCode.F5) {
+                    if (isCatalog()) refreshCatalog();
+                    else if (view.equals("arena") && arenaView != null) loadArena();
+                    else if (view.equals("chat") && chatRoomView != null) chatRoomView.refreshAll();
+                    else if (view.equals("admin-logs") && adminLogsView != null) adminLogsView.refreshNow();
+                    else if (view.equals("admin-chat-logs") && adminChatLogsView != null) adminChatLogsView.refreshNow();
+                    else if (view.equals("detail") && selected != null) openAuction(selected.auctionId());
+                    if (isRightChatDockVisible() && rightChatDock != null) rightChatDock.reload();
+                    event.consume();
+                }
+            });
+        });
+    }
+
+    @FXML private void dismissMessage() { message("", false); }
+
+    private void navigateBack() {
+        String target = previousView == null ? "active" : previousView;
+        if (target.equals("arena")) showArena();
+        else if (target.equals("chat")) showChat();
+        else if (target.startsWith("admin")) administration();
+        else showCatalog(target);
+    }
+
+    private boolean isLightTheme() {
+        return root != null && root.getStyleClass().contains("light-theme");
     }
 
     private void applyTheme(boolean light) {
@@ -123,6 +245,7 @@ public final class MainController {
             root.getStyleClass().remove("light-theme");
             if (themeToggle!=null) themeToggle.setText("Motyw: Jasny PK");
         }
+        WindowTitleBar.apply(stage, !light);
     }
 
     private void persistPreferences() {
@@ -156,15 +279,29 @@ public final class MainController {
             connectionLabel.setTooltip(new Tooltip(statusText));
             connectionLabel.setUserData(statusText);
         }
-        connectionLabel.pseudoClassStateChanged(ONLINE,online);
-        sidebarPane.setVisible(user!=null);
-        logoutButton.setVisible(user!=null);
-        adminNav.setVisible(user!=null&&user.admin());
-        userName.setVisible(user!=null);
+        if (!Objects.equals(lastOnlineHeader, online)) {
+            lastOnlineHeader = online;
+            connectionLabel.pseudoClassStateChanged(ONLINE, online);
+        }
+        boolean loggedIn = user != null;
+        if (!Objects.equals(lastUserVisible, loggedIn)) {
+            lastUserVisible = loggedIn;
+            sidebarPane.setVisible(loggedIn);
+            logoutButton.setVisible(loggedIn);
+            userName.setVisible(loggedIn);
+        }
+        boolean isAdmin = loggedIn && user.admin();
+        if (!Objects.equals(lastAdminVisible, isAdmin)) {
+            lastAdminVisible = isAdmin;
+            adminNav.setVisible(isAdmin);
+        }
         if (user==null) {
-            userName.setGraphic(null);
-            userName.setText("");
-            userName.setTooltip(null);
+            if (userName.getGraphic()!=null || !userName.getText().isEmpty()) {
+                userName.setGraphic(null);
+                userName.setText("");
+                userName.setTooltip(null);
+                userName.setUserData(null);
+            }
         } else if (userName.getGraphic()==null||!Objects.equals(userName.getUserData(),user.id())) {
             userName.setText(user.displayName());
             userName.setTooltip(new Tooltip(user.displayName()));
@@ -174,15 +311,154 @@ public final class MainController {
     }
 
     private void selectNav(Button current) {
-        for (Button nav : List.of(activeNav,arenaNav,scheduledNav,biddingNav,wonNav,mineNav,historyNav,adminNav)) {
-            nav.pseudoClassStateChanged(SELECTED_NAV,nav==current);
+        for (Button nav : List.of(activeNav,arenaNav,scheduledNav,biddingNav,wonNav,mineNav,historyNav,chatNav,adminNav)) {
+            if (nav != null) nav.pseudoClassStateChanged(SELECTED_NAV,nav==current);
         }
+    }
+
+    private Button navForView(String targetView) {
+        if (targetView == null) return activeNav;
+        return switch (targetView) {
+            case "arena" -> arenaNav;
+            case "scheduled" -> scheduledNav;
+            case "bidding" -> biddingNav;
+            case "won" -> wonNav;
+            case "mine" -> mineNav;
+            case "history" -> historyNav;
+            case "chat" -> chatNav;
+            default -> targetView.startsWith("admin") ? adminNav : activeNav;
+        };
+    }
+
+    private void releaseStrayNavFocus() {
+        Platform.runLater(() -> {
+            if (root != null && root.getScene() != null) {
+                Node owner = root.getScene().getFocusOwner();
+                if (owner instanceof Button b && b.getStyleClass().contains("nav")) {
+                    root.requestFocus();
+                }
+            }
+        });
+    }
+
+    private void updateChatNavBadge() {
+        int directUnread = unreadDirectChat.values().stream().mapToInt(Integer::intValue).sum();
+        int total = unreadGlobalChat + directUnread;
+        String text = total > 0 ? "Czat (" + (total > 99 ? "99+" : total) + ")" : "Czat";
+        if (chatNav != null && !text.equals(chatNav.getText())) chatNav.setText(text);
+        if (chatRoomView != null) chatRoomView.syncUnread(unreadGlobalChat, unreadDirectChat);
+        if (rightChatDock != null) rightChatDock.syncUnreadDirectCount(directUnread);
+        if (chatDockToggle != null) {
+            boolean open = isRightChatDockVisible();
+            String dockText = !open && total > 0 ? "Czat (" + (total > 99 ? "99+" : total) + ")" : "Czat";
+            if (!dockText.equals(chatDockToggle.getText())) chatDockToggle.setText(dockText);
+            if (chatDockToggle.isSelected() != open) chatDockToggle.setSelected(open);
+        }
+    }
+
+    private boolean isRightChatDockVisible() {
+        return rightChatHost != null && rightChatHost.isVisible();
+    }
+
+    private void syncRightChatDock() {
+        if (rightChatHost == null || rightChatDock == null) return;
+        boolean loggedIn = gateway != null && gateway.user() != null;
+        boolean canShow = loggedIn && !view.equals("login") && !view.equals("chat") && !view.startsWith("admin");
+        double sceneWidth = root.getScene() != null ? root.getScene().getWidth() : 0;
+        boolean shouldShow = canShow && (chatDockUserPref != null ? chatDockUserPref : sceneWidth >= 1120);
+        double dockWidth = sceneWidth >= 1500 ? 336 : 302;
+        if (rightChatHost.getPrefWidth() != dockWidth) {
+            rightChatHost.setMinWidth(dockWidth);
+            rightChatHost.setPrefWidth(dockWidth);
+            rightChatHost.setMaxWidth(dockWidth);
+        }
+        boolean wasVisible = rightChatHost.isVisible();
+        if (wasVisible != shouldShow) {
+            rightChatHost.setVisible(shouldShow);
+            rightChatHost.setManaged(shouldShow);
+        }
+        if (chatDockToggle != null) {
+            chatDockToggle.setVisible(canShow);
+            chatDockToggle.setTooltip(new Tooltip(shouldShow ? "Ukryj boczny czat po prawej" : "Pokaż czat po prawej stronie okna"));
+        }
+        if (shouldShow) {
+            if (view.equals("detail") && selected != null) {
+                rightChatDock.setAuctionContext(selected);
+            } else {
+                rightChatDock.setAuctionContext(null);
+            }
+            if (!wasVisible) rightChatDock.reload();
+            if (rightChatDock.isShowingGlobal() && unreadGlobalChat > 0) {
+                unreadGlobalChat = 0;
+            }
+        }
+        syncDetailInlineAuctionChat();
+        updateChatNavBadge();
+    }
+
+    private void syncDetailInlineAuctionChat() {
+        if (!view.equals("detail") || selected == null) return;
+        boolean dockOpen = isRightChatDockVisible();
+        if (dockOpen) {
+            if (auctionChat != null) {
+                content.getChildren().remove(auctionChat);
+                auctionChat = null;
+            }
+        } else if (auctionChat == null || !selected.auctionId().equals(auctionChat.auctionId())) {
+            if (auctionChat != null) content.getChildren().remove(auctionChat);
+            auctionChat = new ChatPanel(gateway, selected.auctionId(), "Czat aukcji na żywo",
+                "Rozmawiaj na żywo z osobami obserwującymi i licytującymi aukcję #" + selected.auctionNumber() + ".",
+                230, this::message);
+            int insertAt = Math.max(0, content.getChildren().size() - 1);
+            content.getChildren().add(insertAt, auctionChat);
+        }
+    }
+
+    @FXML private void toggleChatDock() {
+        if (chatDockToggle == null) return;
+        chatDockUserPref = chatDockToggle.isSelected();
+        syncRightChatDock();
+    }
+
+    private void closeChatDock() {
+        chatDockUserPref = Boolean.FALSE;
+        syncRightChatDock();
+    }
+
+    private void openDirectChatFromDock() {
+        Long unreadPeer = unreadDirectChat.entrySet().stream()
+            .filter(e -> e.getValue() > 0)
+            .map(Map.Entry::getKey)
+            .findFirst().orElse(null);
+        showChat();
+        if (chatRoomView != null) {
+            if (unreadPeer != null) chatRoomView.selectPeerById(unreadPeer);
+            else chatRoomView.focusUserSearch();
+        }
+    }
+
+    private void resetChatUnread() {
+        unreadGlobalChat = 0;
+        unreadDirectChat.clear();
+        updateChatNavBadge();
+    }
+
+    private void clearConversationUnread(Long peerId) {
+        if (peerId == null) unreadGlobalChat = 0;
+        else unreadDirectChat.remove(peerId);
+        updateChatNavBadge();
+    }
+
+    private void celebrateWin(UUID auctionId) {
+        if (auctionId == null || !celebratedWins.add(auctionId)) return;
+        sounds.playWin();
+        if (winCelebration != null) winCelebration.burst();
     }
 
     private void tick() {
         User user=gateway.user();
-        if(user==null&&visibleUser!=null) { visibleUser=null;outbidToast.close();showLogin(false); }
-        else if(user!=null&&!user.id().equals(visibleUser)) { visibleUser=user.id();showCatalog("active"); }
+        if(user==null&&visibleUser!=null) { visibleUser=null;catalogCache.clear();knownAuctions.clear();arenaIds.clear();lastRenderedCatalog=List.of();chatRoomView=null;auctionChat=null;chatDockUserPref=null;celebratedWins.clear();if(winCelebration!=null)winCelebration.stop();resetChatUnread();outbidToast.close();showLogin(false); }
+        else if(user!=null&&!user.id().equals(visibleUser)) { visibleUser=user.id();catalogCache.clear();knownAuctions.clear();arenaIds.clear();lastRenderedCatalog=List.of();chatRoomView=null;auctionChat=null;celebratedWins.clear();if(winCelebration!=null)winCelebration.stop();resetChatUnread();showCatalog("active"); }
         syncHeader(user);
         wins.tick(user);
         if(user!=null) {
@@ -197,31 +473,86 @@ public final class MainController {
                 boolean viewingSame=selected!=null&&selected.auctionId().toString().equals(ended.path("auctionId").asText());
                 if(!viewingSame) outbidToast.showOwnerEnded(ended);
             }
+            var incomingChat = gateway.pollChatMessages();
+            for (ChatMessage cm : incomingChat) {
+                if (cm.auctionId() == null) {
+                    boolean handledInTab = view.equals("chat") && chatRoomView != null && chatRoomView.handleIncoming(cm);
+                    boolean handledInDock = isRightChatDockVisible() && rightChatDock != null && rightChatDock.handleIncoming(cm);
+                    if (!handledInTab && !handledInDock && !user.id().equals(cm.senderId())) {
+                        if (cm.recipientId() == null) unreadGlobalChat++;
+                        else unreadDirectChat.merge(cm.senderId(), 1, Integer::sum);
+                        updateChatNavBadge();
+                    }
+                } else {
+                    if (isRightChatDockVisible() && rightChatDock != null && cm.auctionId().equals(rightChatDock.activeAuctionId())) {
+                        rightChatDock.handleIncoming(cm);
+                    }
+                    if (view.equals("detail") && auctionChat != null && cm.auctionId().equals(auctionChat.auctionId())) {
+                        auctionChat.appendMessage(cm);
+                    }
+                }
+            }
         }
         if(view.equals("admin-stats")) monitor.refresh();
+        if(view.equals("admin-logs")&&adminLogsView!=null) adminLogsView.tick();
+        if(view.equals("admin-chat-logs")&&adminChatLogsView!=null) adminChatLogsView.tick();
+        if(view.equals("chat")&&chatRoomView!=null) chatRoomView.syncOnline();
+        if(isRightChatDockVisible()&&rightChatDock!=null) rightChatDock.syncOnline();
+        if(view.equals("detail")&&auctionChat!=null) auctionChat.syncOnline();
         if(view.equals("arena")&&arenaView!=null) {
             var arenaUpdates=gateway.pollArenaSnapshots();
-            if(!arenaUpdates.isEmpty()) arenaView.applySnapshots(arenaUpdates);
+            if(!arenaUpdates.isEmpty()) {
+                for(Auction updated:arenaUpdates.values()) {
+                    Auction prev=knownAuctions.put(updated.auctionId(),updated);
+                    if(prev!=null&&prev.status()==Status.ACTIVE&&updated.status()==Status.FINISHED&&user!=null&&user.id().equals(updated.winnerId())) {
+                        celebrateWin(updated.auctionId());
+                    }
+                }
+                arenaView.applySnapshots(arenaUpdates);
+            }
             arenaView.tick();
         }
         boolean online=gateway.online();
-        if(online&&!wasOnline&&selected!=null) offers.refresh();
+        if(online&&!wasOnline) {
+            if(selected!=null) offers.refresh();
+            if(view.equals("chat")&&chatRoomView!=null) chatRoomView.refreshAll();
+            if(view.equals("admin-logs")&&adminLogsView!=null) adminLogsView.refreshNow();
+            if(view.equals("admin-chat-logs")&&adminChatLogsView!=null) adminChatLogsView.refreshNow();
+            if(isRightChatDockVisible()&&rightChatDock!=null) rightChatDock.reload();
+            if(view.equals("detail")&&auctionChat!=null) auctionChat.reload();
+        }
         wasOnline=online;
         if(selected!=null&&selected.status().terminal()&&!reportReady&&System.nanoTime()-lastReport>2_000_000_000L)refreshReport();
         Wire snapshot=gateway.pollSnapshot();if(snapshot!=null&&selected!=null&&selected.auctionId().toString().equals(snapshot.payload().path("auctionId").asText()))updateAuction(Json.read(snapshot.payload(),Auction.class));
         if(gateway.pollCatalogDirty()&&isCatalog()) { if(loading)catalogRefreshQueued=true;else refreshCatalog(); }
         String notice=gateway.pollNotice();if(notice!=null)message(notice,false);
         countdowns.forEach((label,end)->{
-            label.setText(cardCountdown(end));
+            String nextText=cardCountdown(end);
+            if(!nextText.equals(label.getText())) label.setText(nextText);
             boolean urgent=secondsLeft(end)<60;
-            if(urgent) { if(!label.getStyleClass().contains("card-time-urgent")) label.getStyleClass().add("card-time-urgent"); }
-            else label.getStyleClass().remove("card-time-urgent");
+            boolean hasUrgent=label.getStyleClass().contains("card-time-urgent");
+            if(urgent&&!hasUrgent) label.getStyleClass().add("card-time-urgent");
+            else if(!urgent&&hasUrgent) label.getStyleClass().remove("card-time-urgent");
         });
         if(selected!=null&&time!=null) {
-            if(watchersLabel!=null) watchersLabel.setText(watchersText(gateway.watchers()));
-            time.setText(selected.status()==Status.SCHEDULED?"Start za "+remaining(selected.startAt()):selected.status()==Status.ACTIVE?remaining(selected.endAt()):statusName(selected.status()));
+            if(watchersLabel!=null) {
+                String nextWatchers=watchersText(gateway.watchers());
+                if(!nextWatchers.equals(lastWatchersText)) {
+                    lastWatchersText=nextWatchers;
+                    watchersLabel.setText(nextWatchers);
+                }
+            }
+            String nextTime=selected.status()==Status.SCHEDULED?"Start za "+remaining(selected.startAt()):selected.status()==Status.ACTIVE?remaining(selected.endAt()):statusName(selected.status());
+            if(!nextTime.equals(lastTimeText)) {
+                lastTimeText=nextTime;
+                time.setText(nextTime);
+            }
             updateLiveTimingVisuals(selected);
-            bidButton.setDisable(bidAwaiting||!gateway.online()||user==null||selected.ownerId().equals(user.id())||selected.status()!=Status.ACTIVE);
+            boolean disabled=bidAwaiting||!gateway.online()||user==null||selected.ownerId().equals(user.id())||selected.status()!=Status.ACTIVE;
+            if(!Objects.equals(lastBidDisabled,disabled)) {
+                lastBidDisabled=disabled;
+                bidButton.setDisable(disabled);
+            }
         }
     }
     private void showLogin(boolean register) {
@@ -230,6 +561,7 @@ public final class MainController {
         selectNav(null);
         message("",false);
         generation++;view="login";selected=null;countdowns.clear();content.getChildren().clear();screenTitle.setText(register?"Załóż konto":"Witaj w BidRoom");
+        syncRightChatDock();
         ImageView emblem=new ImageView(new Image(getClass().getResource("/ui/assets/pk-symbol.png").toExternalForm()));
         emblem.setFitWidth(30);emblem.setFitHeight(30);emblem.setPreserveRatio(true);
         StackPane badge=new StackPane(emblem);badge.getStyleClass().add("institution-mark");
@@ -273,23 +605,64 @@ public final class MainController {
         content.getChildren().add(centered);scroll.setVvalue(0);
         Platform.runLater(()->{if(login.getScene()!=null)login.requestFocus();});
     }
-    @FXML private void activeCatalog(){showCatalog("active");}@FXML private void arenaView(){showArena();}@FXML private void scheduledCatalog(){showCatalog("scheduled");}@FXML private void biddingCatalog(){showCatalog("bidding");}@FXML private void wonCatalog(){showCatalog("won");}@FXML private void myCatalog(){showCatalog("mine");}@FXML private void historyCatalog(){showCatalog("history");}
+    @FXML private void activeCatalog(){showCatalog("active");}@FXML private void arenaView(){showArena();}@FXML private void scheduledCatalog(){showCatalog("scheduled");}@FXML private void biddingCatalog(){showCatalog("bidding");}@FXML private void wonCatalog(){showCatalog("won");}@FXML private void myCatalog(){showCatalog("mine");}@FXML private void historyCatalog(){showCatalog("history");}@FXML private void chatRoom(){showChat();}
     @FXML private void retry(){gateway.retry();message("Ponawianie połączenia…",false);}
-    @FXML private void logout(){run(logoutButton,()->{gateway.logout();return true;},x->{visibleUser=null;arenaIds.clear();stopArena();outbidToast.close();showLogin(false);});}
+    @FXML private void logout(){run(logoutButton,()->{gateway.logout();return true;},x->{visibleUser=null;arenaIds.clear();catalogCache.clear();knownAuctions.clear();lastRenderedCatalog=List.of();chatRoomView=null;auctionChat=null;chatDockUserPref=null;celebratedWins.clear();if(winCelebration!=null)winCelebration.stop();resetChatUnread();stopArena();outbidToast.close();showLogin(false);});}
+
+    private void showChat() {
+        if (gateway.user() == null) return;
+        if (view.equals("chat") && chatRoomView != null && !content.getChildren().isEmpty()) {
+            scroll.setVvalue(0);
+            clearConversationUnread(chatRoomView.selectedPeerId());
+            chatRoomView.refreshAll();
+            return;
+        }
+        stopLookbook();
+        stopArena();
+        gateway.unsubscribeCurrent();
+        if (searchDebounce != null) searchDebounce.stop();
+        generation++;
+        view = "chat";
+        previousView = "chat";
+        selected = null;
+        auctionChat = null;
+        countdowns.clear();
+        message("", false);
+        screenTitle.setText("Czat użytkowników");
+        selectNav(chatNav);
+        syncRightChatDock();
+        releaseStrayNavFocus();
+
+        double chatHeight = Math.clamp(scroll.getViewportBounds().getHeight() - 255, 220.0, 440.0);
+        chatRoomView = new ChatRoomView(
+            gateway, chatHeight, this::message, this::clearConversationUnread
+        );
+        clearConversationUnread(chatRoomView.selectedPeerId());
+        content.getChildren().setAll(chatRoomView);
+        scroll.setVvalue(0);
+    }
     private boolean isCatalog(){return Set.of("active","scheduled","bidding","won","mine","history").contains(view);}
     private void showCatalog(String kind) {
         if (gateway.user()==null) return;
+        if (view.equals(kind) && catalogQueryView.equals(kind) && cards != null && !content.getChildren().isEmpty()) {
+            scroll.setVvalue(0);
+            refreshCatalog();
+            return;
+        }
         stopArena();
         gateway.unsubscribeCurrent();
         generation++;
         view = kind;
+        previousView = kind;
         catalogQueryView = kind;
         selected = null;
         catalogOffset = 0;
         previousOffsets.clear();
         loading = false;
         catalogRefreshQueued = false;
+        lastRenderedCatalog = List.of();
         countdowns.clear();
+        if (searchDebounce != null) searchDebounce.stop();
         stopLookbook();
         content.getChildren().clear();
         message("",false);
@@ -301,17 +674,12 @@ public final class MainController {
             case "scheduled" -> "Zaplanowane aukcje";
             default -> "Aukcje na żywo";
         });
-        selectNav(switch(kind) {
-            case "mine" -> mineNav;
-            case "bidding" -> biddingNav;
-            case "won" -> wonNav;
-            case "history" -> historyNav;
-            case "scheduled" -> scheduledNav;
-            default -> activeNav;
-        });
+        selectNav(navForView(kind));
+        syncRightChatDock();
+        releaseStrayNavFocus();
 
         if (kind.equals("active")||kind.equals("scheduled")) {
-            lookbook = new ShopLookbook(scroll.heightProperty());
+            lookbook = new ShopLookbook(scroll.heightProperty(), this::openPhotoLightbox);
             content.getChildren().add(lookbook);
         }
         statsBar = null;
@@ -329,9 +697,9 @@ public final class MainController {
             loadUserStats(generation);
         }
         FlowPane subfilters = buildSubfilters(kind);
-        search = field("Szukaj po tytule…");
+        search = field("Szukaj po tytule… (Ctrl+F)");
         search.setAccessibleText("Tytuł aukcji");
-        search.setPrefWidth(168);
+        search.setPrefWidth(196);
         category = new ComboBox<>();
         category.setAccessibleText("Kategoria aukcji");
         category.setPrefWidth(182);
@@ -345,9 +713,17 @@ public final class MainController {
         sortBox.getItems().addAll(SORT_NAMES);
         int preferredIndex = Math.max(0, SORT_CODES.indexOf(preferredSort));
         sortBox.getSelectionModel().select(kind.equals("active") ? preferredIndex : 3);
-        Button find = button("Szukaj",this::resetCatalogPage);
+        Button find = button("Szukaj",() -> {
+            if (searchDebounce != null) searchDebounce.stop();
+            resetCatalogPage();
+        });
         find.getStyleClass().add("secondary");
         search.setOnAction(event -> find.fire());
+        searchDebounce = new PauseTransition(Duration.millis(280));
+        searchDebounce.setOnFinished(event -> resetCatalogPage());
+        search.textProperty().addListener((obs, oldText, newText) -> {
+            if (!Objects.equals(oldText, newText)) searchDebounce.playFromStart();
+        });
         category.setOnAction(event -> resetCatalogPage());
         sortBox.setOnAction(event -> {
             if (kind.equals("active")) {
@@ -372,10 +748,10 @@ public final class MainController {
         cards.setTileAlignment(Pos.TOP_CENTER);
         TilePane catalog=cards;
         catalog.prefTileWidthProperty().bind(Bindings.createDoubleBinding(() -> {
-            double width=catalog.getWidth();
+            double width = catalog.getWidth() > 0 ? catalog.getWidth() : Math.max(228, scroll.getViewportBounds().getWidth() - 48);
             int columns=Math.clamp((int)((width+16)/266),1,Math.clamp(catalog.getChildren().size(),1,4));
-            return Math.clamp(Math.floor((width-(columns-1)*16)/columns),228,450);
-        },catalog.widthProperty(),catalog.getChildren()));
+            return Math.clamp(Math.floor((width-(columns-1)*16)/columns),228,360);
+        },catalog.widthProperty(),catalog.getChildren(),scroll.viewportBoundsProperty()));
         previousPage = button("‹ Poprzednia",() -> {
             if (!previousOffsets.isEmpty()) {
                 catalogOffset = previousOffsets.pop();
@@ -390,6 +766,10 @@ public final class MainController {
         content.getChildren().add(filters);
         if (subfilters!=null) content.getChildren().add(subfilters);
         content.getChildren().addAll(cards,pagination);
+        List<Auction> cached = catalogCache.get(kind);
+        if (cached != null && !cached.isEmpty()) {
+            renderCatalogCards(cached, kind, "", "");
+        }
         scroll.setVvalue(0);
         refreshCatalog();
     }
@@ -451,11 +831,16 @@ public final class MainController {
         if(!isCatalog()||gateway.user()==null)return;if(loading){catalogRefreshQueued=true;return;}loading=true;int stamp=generation,offset=catalogOffset;String query=search.getText(),kind=catalogQueryView;int catIndex=category.getSelectionModel().getSelectedIndex();String cat=catIndex<=0?"":CATEGORY_CODES.get(catIndex-1);
         int sortIndex=sortBox==null?3:Math.max(0,sortBox.getSelectionModel().getSelectedIndex());String sort=SORT_CODES.get(sortIndex);
         run(null,()->gateway.request("LIST_AUCTIONS",Map.of("view",kind,"query",query,"category",cat,"sort",sort,"offset",offset,"pageSize",12)),result->{
-            if(stamp!=generation)return;loading=false;cards.getChildren().clear();countdowns.clear();
-            for(JsonNode item:result.path("items"))cards.getChildren().add(auctionCard(Json.read(item,Auction.class)));
-            if (cards.getChildren().isEmpty()) {
-                Label empty = label(query.isBlank()&&cat.isEmpty() ? emptyCatalogText(kind) : "Brak aukcji pasujących do filtrów.","empty-catalog");
-                cards.getChildren().add(empty);
+            if(stamp!=generation)return;loading=false;
+            List<Auction> items=new ArrayList<>();
+            for(JsonNode item:result.path("items")) {
+                Auction parsed=Json.read(item,Auction.class);
+                items.add(parsed);
+                knownAuctions.put(parsed.auctionId(),parsed);
+            }
+            if(offset==0&&query.isBlank()&&cat.isEmpty()) catalogCache.put(kind,List.copyOf(items));
+            if(!items.equals(lastRenderedCatalog)||cards.getChildren().isEmpty()) {
+                renderCatalogCards(items,kind,query,cat);
             }
             boolean more = result.path("hasMore").asBoolean();
             setVisibleAndManaged(pagination,!previousOffsets.isEmpty()||more);
@@ -470,6 +855,18 @@ public final class MainController {
             if(statsBar!=null) loadUserStats(stamp);
             if(catalogRefreshQueued) { catalogRefreshQueued=false;refreshCatalog(); }
         },()->{if(stamp==generation)loading=false;});
+    }
+
+    private void renderCatalogCards(List<Auction> items,String kind,String query,String cat) {
+        lastRenderedCatalog = List.copyOf(items);
+        countdowns.clear();
+        List<Node> built = new ArrayList<>(Math.max(1, items.size()));
+        for (Auction a : items) built.add(auctionCard(a));
+        if (built.isEmpty()) {
+            Label empty = label(query.isBlank()&&cat.isEmpty() ? emptyCatalogText(kind) : "Brak aukcji pasujących do filtrów.","empty-catalog");
+            built.add(empty);
+        }
+        cards.getChildren().setAll(built);
     }
 
     private static String emptyCatalogText(String kind) {
@@ -517,6 +914,7 @@ public final class MainController {
         VBox value = new VBox(1,label(priceCaption,"card-caption"),amount);
         Label remaining = label("","card-time");
         if (a.status()==Status.ACTIVE) {
+            remaining.getStyleClass().add("mono-timer");
             remaining.setText(cardCountdown(a.endAt()));
             if (secondsLeft(a.endAt())<60) remaining.getStyleClass().add("card-time-urgent");
             countdowns.put(remaining,a.endAt());
@@ -529,13 +927,29 @@ public final class MainController {
         Button open = button("Otwórz aukcję →",() -> openAuction(a.auctionId()));
         open.getStyleClass().add("secondary");
         open.setMaxWidth(Double.MAX_VALUE);
-        StackPane photo=photos.create(a,242,154);
+        double initialTileW = cards != null && cards.getPrefTileWidth() > 0 ? cards.getPrefTileWidth() : 300;
+        double initialPhotoH = Math.clamp(Math.round(initialTileW * 0.66), 178.0, 224.0);
+        StackPane photo=photos.create(a,Math.max(200,initialTileW-26),initialPhotoH);
         photo.setMinWidth(0);photo.setMaxWidth(Double.MAX_VALUE);
+        var cardPhotoHeight = Bindings.createDoubleBinding(
+            () -> Math.clamp((double) Math.round(cards.getPrefTileWidth() * 0.66), 178.0, 224.0),
+            cards.prefTileWidthProperty());
+        photo.minHeightProperty().bind(cardPhotoHeight);
+        photo.prefHeightProperty().bind(cardPhotoHeight);
+        photo.maxHeightProperty().bind(cardPhotoHeight);
         photo.getStyleClass().add("catalog-photo");
         VBox box = new VBox(9,photo,meta,title,seller,figures,open);
         box.setId("auction-"+a.auctionId());
         box.setMinWidth(0);box.prefWidthProperty().bind(cards.prefTileWidthProperty());
         box.setMaxWidth(Double.MAX_VALUE);
+        box.setCursor(Cursor.HAND);
+        box.setOnMouseClicked(event -> {
+            if (event.getButton() != MouseButton.PRIMARY || event.isConsumed()) return;
+            for (Node n = event.getTarget() instanceof Node node ? node : null; n != null && n != box; n = n.getParent()) {
+                if (n instanceof Button) return;
+            }
+            openAuction(a.auctionId());
+        });
         box.getStyleClass().addAll("card","auction-card",accent);
         return box;
     }
@@ -546,32 +960,70 @@ public final class MainController {
 
     private void showArena() {
         if (gateway.user()==null) return;
+        if (view.equals("arena") && arenaView != null && !content.getChildren().isEmpty()) {
+            scroll.setVvalue(0);
+            if (arenaIds.isEmpty()) autoFillArena();
+            else loadArena();
+            return;
+        }
         stopLookbook();
         stopArena();
         gateway.unsubscribeCurrent();
         generation++;
         view = "arena";
+        previousView = "arena";
         selected = null;
         countdowns.clear();
-        content.getChildren().clear();
+        if (searchDebounce != null) searchDebounce.stop();
         message("",false);
         screenTitle.setText("Arena na żywo (2–4 aukcje)");
         selectNav(arenaNav);
+        syncRightChatDock();
+        releaseStrayNavFocus();
 
+        double initialWidth = Math.max(0, scroll.getViewportBounds().getWidth() - 48);
         arenaView = new ArenaView(
-            gateway, sounds,
+            gateway, photos, sounds, initialWidth,
             this::pickArenaAuctions,
             this::autoFillArena,
             this::openAuction,
-            id -> { arenaIds.remove(id); loadArena(); },
+            id -> {
+                arenaIds.remove(id);
+                List<Auction> remaining = arenaIds.stream().map(knownAuctions::get).filter(Objects::nonNull).toList();
+                if (arenaView != null) arenaView.syncAuctions(remaining);
+                loadArena();
+            },
             this::message,
+            this::openPhotoLightbox,
             MainController::categoryName,
             MainController::statusName
         );
-        content.getChildren().add(arenaView);
+        List<Auction> initialSnapshots = previewArenaSnapshots();
+        if (!initialSnapshots.isEmpty()) {
+            arenaView.syncAuctions(initialSnapshots);
+        } else {
+            arenaView.showLoading(Math.clamp(arenaIds.isEmpty() ? 2 : arenaIds.size(), 1, 4));
+        }
+        content.getChildren().setAll(arenaView);
         scroll.setVvalue(0);
         if (arenaIds.isEmpty()) autoFillArena();
         else loadArena();
+    }
+
+    private List<Auction> previewArenaSnapshots() {
+        if (!arenaIds.isEmpty()) {
+            List<Auction> cached = new ArrayList<>();
+            for (UUID id : arenaIds) {
+                Auction a = knownAuctions.get(id);
+                if (a != null) cached.add(a);
+            }
+            if (!cached.isEmpty()) return cached;
+        }
+        List<Auction> activeCached = catalogCache.get("active");
+        if (activeCached != null && !activeCached.isEmpty()) {
+            return activeCached.stream().filter(a -> a.status() == Status.ACTIVE).limit(4).toList();
+        }
+        return List.of();
     }
 
     private void loadArena() {
@@ -579,22 +1031,24 @@ public final class MainController {
         List<UUID> ids = List.copyOf(arenaIds);
         if (ids.isEmpty()) {
             gateway.unsubscribeArena();
-            if (arenaView!=null) arenaView.renderAuctions(List.of());
+            if (arenaView!=null) arenaView.syncAuctions(List.of());
             return;
         }
-        message("Łączenie z subskrypcjami Areny…",false);
+        if (arenaView != null) arenaView.setStatusNote("Synchronizacja " + ids.size() + " aukcji…");
         run(null, () -> gateway.subscribeArena(ids), snapshots -> {
             if (stamp!=generation || arenaView==null) return;
             arenaIds.clear();
-            snapshots.forEach(a -> arenaIds.add(a.auctionId()));
-            arenaView.renderAuctions(snapshots);
-            message("",false);
+            snapshots.forEach(a -> {
+                arenaIds.add(a.auctionId());
+                knownAuctions.put(a.auctionId(), a);
+            });
+            arenaView.syncAuctions(snapshots);
         });
     }
 
     private void autoFillArena() {
         int stamp = generation;
-        message("Wyszukiwanie aktywnych aukcji do Areny…",false);
+        if (arenaView != null) arenaView.setStatusNote("Wyszukiwanie aktywnych aukcji…");
         run(null, () -> {
             JsonNode res = gateway.request("LIST_AUCTIONS", Map.of("view","active","query","","category","","sort","ENDING_SOON","offset",0,"pageSize",4));
             List<UUID> ids = res.path("items").valueStream().map(n -> UUID.fromString(n.path("auctionId").asText())).limit(4).toList();
@@ -602,9 +1056,12 @@ public final class MainController {
         }, snapshots -> {
             if (stamp!=generation || arenaView==null) return;
             arenaIds.clear();
-            snapshots.forEach(a -> arenaIds.add(a.auctionId()));
-            arenaView.renderAuctions(snapshots);
-            message(snapshots.isEmpty() ? "Brak aktywnych aukcji do przypięcia." : "Przypięto aktywne aukcje do Areny: "+snapshots.size()+".", false);
+            snapshots.forEach(a -> {
+                arenaIds.add(a.auctionId());
+                knownAuctions.put(a.auctionId(), a);
+            });
+            arenaView.syncAuctions(snapshots);
+            if (snapshots.isEmpty()) message("Brak aktywnych aukcji do przypięcia.", false);
         });
     }
 
@@ -708,20 +1165,37 @@ public final class MainController {
     }
 
     private void openAuction(UUID id) {
+        if (!view.equals("detail") && !view.equals("login")) previousView = view;
         stopArena();
-        int stamp=++generation;view="detail";selected=null;countdowns.clear();message("Pobieranie aktualnego stanu…",false);
-        run(null,()->gateway.subscribe(id),a->{if(stamp!=generation)return;renderDetail(a);scroll.setVvalue(0);message("",false);});
+        if (searchDebounce != null) searchDebounce.stop();
+        int stamp=++generation;view="detail";selected=null;countdowns.clear();
+        scheduleDelayedNotice(stamp, "Pobieranie aktualnego stanu…");
+        run(null,()->gateway.subscribe(id),a->{
+            if(stamp!=generation)return;
+            cancelDelayedNotice();
+            knownAuctions.put(a.auctionId(),a);
+            renderDetail(a);scroll.setVvalue(0);message("",false);
+        }, this::cancelDelayedNotice);
     }
     private void renderDetail(Auction a) {
         stopLookbook();
+        knownAuctions.put(a.auctionId(), a);
         boolean keepHistory=selected!=null&&selected.auctionId().equals(a.auctionId())&&offers!=null&&bidChart!=null;
-        selected=a;content.getChildren().clear();screenTitle.setText("Aukcja #"+a.auctionNumber());
+        selected=a;
+        detailUrgency=DetailUrgency.NONE;lastDetailProgress=-1.0;lastWatchersText="";lastTimeText="";lastBidDisabled=null;
+        screenTitle.setText("Aukcja #"+a.auctionNumber());
+        Button activeSectionNav = (previousView == null || previousView.equals("chat") || previousView.equals("login") || previousView.startsWith("admin"))
+            ? activeNav : navForView(previousView);
+        selectNav(activeSectionNav);
+        Button backBtn=button("← Powrót",this::navigateBack);
+        backBtn.getStyleClass().addAll("secondary","back-button");
+        backBtn.setTooltip(new Tooltip("Wróć do poprzedniego widoku (Esc)"));
         Label title=label(a.title(),"card-title"),description=label(a.description(),"subtitle");description.setWrapText(true);description.setMaxWidth(900);
         status=label("","eyebrow");status.getStyleClass().add(Visuals.categoryStyle(a.category()));
         watchersLabel=label(watchersText(gateway.watchers()),"watchers-pill");
         watchersLabel.setId("watchersBadge");
-        HBox topMeta=new HBox(12,status,watchersLabel);topMeta.setAlignment(Pos.CENTER_LEFT);
-        price=label("","price");time=label("","timer");minimum=label("","subtitle");leader=label("","subtitle");ending=label("","subtitle");
+        HBox topMeta=new HBox(12,backBtn,status,watchersLabel);topMeta.setAlignment(Pos.CENTER_LEFT);
+        price=label("","price");time=label("","timer");time.getStyleClass().add("mono-timer");minimum=label("","subtitle");leader=label("","subtitle");ending=label("","subtitle");
         overtimeBadge=label("⚡ Dogrywka aktywna (< 60 s) · Oferta doda do +30 s","overtime-badge");
         overtimeBadge.setId("overtimeBadge");
         setVisibleAndManaged(overtimeBadge,false);
@@ -740,11 +1214,12 @@ public final class MainController {
         VBox bidding=new VBox(10,figures,timeBar,overtimeBadge,minimum,bidControls);bidding.setPrefWidth(370);
         VBox informationAndBid=new VBox(17,information,bidding);
         informationAndBid.prefWidthProperty().bind(Bindings.createDoubleBinding(() -> {
-            double available=content.getWidth()-94;
-            return Math.max(230,Math.min(620,available>=526?available-289:available));
-        },content.widthProperty()));
+            double base = content.getWidth() > 0 ? content.getWidth() : scroll.getViewportBounds().getWidth();
+            double available=base-94;
+            return Math.max(230,Math.min(640,available>=600?available-364:available));
+        },content.widthProperty(),scroll.viewportBoundsProperty()));
         informationAndBid.setMinWidth(0);information.setMinWidth(0);bidding.setMinWidth(0);
-        FlowPane details=new FlowPane(24,18,photos.create(a,265,220,img->openPhotoLightbox(img,a.title())),informationAndBid);
+        FlowPane details=new FlowPane(24,18,photos.create(a,340,280,img->openPhotoLightbox(img,a.title())),informationAndBid);
         VBox summary=new VBox(14,topMeta,title,details);summary.getStyleClass().addAll("card","detail-card",Visuals.categoryStyle(a.category()));
         outcomeCard=null;
         if(a.status().terminal()) {
@@ -759,6 +1234,13 @@ public final class MainController {
         if(!keepHistory) {
             bidChart=new BidChart(a.startingPrice());
             offers=new OfferHistory(gateway,a.auctionId(),MainController::date,bidChart::update);
+        }
+        if(isRightChatDockVisible()) {
+            auctionChat=null;
+        } else if(auctionChat==null||!a.auctionId().equals(auctionChat.auctionId())) {
+            auctionChat=new ChatPanel(gateway,a.auctionId(),"Czat aukcji na żywo",
+                "Rozmawiaj na żywo z osobami obserwującymi i licytującymi aukcję #"+a.auctionNumber()+".",
+                230,this::message);
         }
         FlowPane actions=new FlowPane(12,12);boolean manage=user!=null&&(user.admin()||user.id().equals(a.ownerId()));
         if(a.status()==Status.DRAFT&&manage) { actions.getChildren().add(button("Edytuj szkic",()->draftDialog(selected)));actions.getChildren().add(button(a.photoVersion()==0?"Dodaj zdjęcie":"Zmień zdjęcie",()->choosePhoto(selected)));actions.getChildren().add(button("Opublikuj",()->publish(selected))); }
@@ -795,9 +1277,17 @@ public final class MainController {
         }
         reportStatus=label(a.status().terminal()?"Raport jest zapisywany automatycznie na serwerze…":"Raport powstanie automatycznie po zakończeniu tej aukcji.","subtitle");
         reportReady=false;lastReport=0;
-        if(outcomeCard!=null) content.getChildren().addAll(summary,outcomeCard,bidChart,offers,new VBox(8,actions,reportStatus));
-        else content.getChildren().addAll(summary,bidChart,offers,new VBox(8,actions,reportStatus));
+        List<Node> detailNodes=new ArrayList<>();
+        detailNodes.add(summary);
+        if(outcomeCard!=null) detailNodes.add(outcomeCard);
+        detailNodes.add(bidChart);
+        detailNodes.add(offers);
+        if(auctionChat!=null) detailNodes.add(auctionChat);
+        detailNodes.add(new VBox(8,actions,reportStatus));
+        content.getChildren().setAll(detailNodes);
+        syncRightChatDock();
         updateAuction(a);offers.refresh();
+        releaseStrayNavFocus();
     }
 
     private void loadOutcomeSummary(Auction a,int stamp) {
@@ -878,9 +1368,14 @@ public final class MainController {
         ((Button)d.getDialogPane().lookupButton(closeBtn)).getStyleClass().add("secondary");
         ImageView view=new ImageView(image);
         view.setPreserveRatio(true);
-        double maxW=Math.max(420,stage.getWidth()-160),maxH=Math.max(320,stage.getHeight()-200);
-        view.setFitWidth(Math.min(image.getWidth(),maxW));
-        view.setFitHeight(Math.min(image.getHeight(),maxH));
+        view.setSmooth(true);
+        var bounds=Screen.getPrimary().getVisualBounds();
+        double maxW=Math.clamp(Math.min(stage.getWidth()-140, bounds.getWidth()-140), 360, 1120);
+        double maxH=Math.clamp(Math.min(stage.getHeight()-190, bounds.getHeight()-190), 260, 760);
+        double imgW = image.getWidth() > 0 ? image.getWidth() : maxW;
+        double imgH = image.getHeight() > 0 ? image.getHeight() : maxH;
+        view.setFitWidth(Math.min(imgW, maxW));
+        view.setFitHeight(Math.min(imgH, maxH));
         StackPane wrap=new StackPane(view);
         wrap.getStyleClass().add("photo-panel");
         wrap.setPadding(new Insets(12));
@@ -946,29 +1441,40 @@ public final class MainController {
     }
     private void updateLiveTimingVisuals(Auction a) {
         if(time==null||timeBar==null||overtimeBadge==null)return;
-        time.getStyleClass().removeAll("timer-overtime","timer-critical");
-        timeBar.getStyleClass().removeAll("bar-overtime","bar-critical");
         if(a.status()!=Status.ACTIVE||a.endAt()==null) {
-            setVisibleAndManaged(timeBar,false);
-            setVisibleAndManaged(overtimeBadge,false);
+            if (detailUrgency != DetailUrgency.NONE) {
+                detailUrgency = DetailUrgency.NONE;
+                time.getStyleClass().removeAll("timer-overtime","timer-critical");
+                timeBar.getStyleClass().removeAll("bar-overtime","bar-critical");
+            }
+            if (timeBar.isVisible()) setVisibleAndManaged(timeBar,false);
+            if (overtimeBadge.isVisible()) setVisibleAndManaged(overtimeBadge,false);
             return;
         }
         long left=secondsLeft(a.endAt());
-        setVisibleAndManaged(timeBar,true);
+        if (!timeBar.isVisible()) setVisibleAndManaged(timeBar,true);
         boolean overtime=left>0&&left<60;
         boolean critical=left>0&&left<=15;
-        setVisibleAndManaged(overtimeBadge,overtime);
-        if(critical) {
-            time.getStyleClass().add("timer-critical");
-            timeBar.getStyleClass().add("bar-critical");
-            timeBar.setProgress(Math.clamp(left/60.0,0.0,1.0));
-        } else if(overtime) {
-            time.getStyleClass().add("timer-overtime");
-            timeBar.getStyleClass().add("bar-overtime");
-            timeBar.setProgress(Math.clamp(left/60.0,0.0,1.0));
-        } else {
-            double total=Math.max(60.0,a.durationSeconds());
-            timeBar.setProgress(Math.clamp(left/total,0.0,1.0));
+        if (overtimeBadge.isVisible()!=overtime) setVisibleAndManaged(overtimeBadge,overtime);
+        DetailUrgency nextUrgency = critical ? DetailUrgency.CRITICAL : overtime ? DetailUrgency.OVERTIME : DetailUrgency.NORMAL;
+        if (nextUrgency != detailUrgency) {
+            detailUrgency = nextUrgency;
+            time.getStyleClass().removeAll("timer-overtime","timer-critical");
+            timeBar.getStyleClass().removeAll("bar-overtime","bar-critical");
+            if (nextUrgency == DetailUrgency.CRITICAL) {
+                time.getStyleClass().add("timer-critical");
+                timeBar.getStyleClass().add("bar-critical");
+            } else if (nextUrgency == DetailUrgency.OVERTIME) {
+                time.getStyleClass().add("timer-overtime");
+                timeBar.getStyleClass().add("bar-overtime");
+            }
+        }
+        double nextProgress = (critical || overtime)
+            ? Math.clamp(left/60.0,0.0,1.0)
+            : Math.clamp(left/Math.max(60.0,a.durationSeconds()),0.0,1.0);
+        if (Math.abs(nextProgress - lastDetailProgress) > 0.002) {
+            lastDetailProgress = nextProgress;
+            timeBar.setProgress(nextProgress);
         }
     }
     private void triggerExtensionFlash() {
@@ -998,7 +1504,12 @@ public final class MainController {
     }
     private void updateAuction(Auction a) {
         if(selected!=null&&a.version()<selected.version())return;Auction old=selected;selected=a;
-        if(old!=null&&old.status()!=a.status()) { renderDetail(a);return; }
+        if(old!=null&&old.status()!=a.status()) {
+            if(old.status()==Status.ACTIVE&&a.status()==Status.FINISHED&&gateway.user()!=null&&gateway.user().id().equals(a.winnerId())) {
+                celebrateWin(a.auctionId());
+            }
+            renderDetail(a);return;
+        }
         price.setText(points(a.currentPrice()==null?a.startingPrice():a.currentPrice()));status.setText(categoryName(a.category())+" • "+statusName(a.status()));
         minimum.setText(a.status()==Status.ACTIVE?"Minimalna oferta: "+points(minimum(a)):"Cena początkowa: "+points(a.startingPrice())+" • przebicie: "+points(a.minIncrement()));
         if(a.status()==Status.CANCELLED)leader.setText("Anulowano: "+a.cancelReason()+". Brak zwycięzcy.");
@@ -1077,19 +1588,23 @@ public final class MainController {
     @FXML private void administration() {
         if(gateway.user()==null||!gateway.user().admin())return;
         stopArena();
+        if (searchDebounce != null) searchDebounce.stop();
         gateway.unsubscribeCurrent();
-        generation++;view="admin";selected=null;countdowns.clear();content.getChildren().clear();
+        generation++;view="admin";previousView="admin";selected=null;countdowns.clear();content.getChildren().clear();
         screenTitle.setText("Administracja");stopLookbook();selectNav(adminNav);message("",false);
+        syncRightChatDock();
+        releaseStrayNavFocus();
         Button state=button("Stan serwera",this::serverStats);
         Button auctionsTab=button("Aukcje",this::adminAuctions);auctionsTab.setId("adminAuctions");
         Button accounts=button("Konta",this::users);accounts.setId("adminAccounts");
         Button auditTab=button("Audyt",this::adminAudit);auditTab.setId("adminAudit");
         Button logs=button("Logi klienta i serwera",this::logs);logs.setId("adminLogs");
+        Button chatLogs=button("Logi czatu",this::chatLogs);chatLogs.setId("adminChatLogs");
         Button create=button("+ Utwórz konto",this::createUser);create.setId("adminCreate");
-        FlowPane tabs=new FlowPane(10,10,state,auctionsTab,accounts,auditTab,logs,create);
+        FlowPane tabs=new FlowPane(10,10,state,auctionsTab,accounts,auditTab,logs,chatLogs,create);
         tabs.getStyleClass().add("admin-tabs");
-        for (Button tab:List.of(state,auctionsTab,accounts,auditTab,logs)) tab.getStyleClass().add("admin-tab");
-        state.setUserData("admin-stats");auctionsTab.setUserData("admin-auctions");accounts.setUserData("admin-users");auditTab.setUserData("admin-audit");logs.setUserData("admin-logs");
+        for (Button tab:List.of(state,auctionsTab,accounts,auditTab,logs,chatLogs)) tab.getStyleClass().add("admin-tab");
+        state.setUserData("admin-stats");auctionsTab.setUserData("admin-auctions");accounts.setUserData("admin-users");auditTab.setUserData("admin-audit");logs.setUserData("admin-logs");chatLogs.setUserData("admin-chat-logs");
         content.getChildren().add(tabs);
         scroll.setVvalue(0);
         serverStats();
@@ -1393,38 +1908,36 @@ public final class MainController {
 
     private void logs() {
         generation++;view="admin-logs";
-        ComboBox<String> origin=new ComboBox<>(),level=new ComboBox<>();
-        origin.getItems().addAll("Wszystkie źródła","CLIENT","SERVER");origin.getSelectionModel().selectFirst();
-        level.getItems().addAll("Wszystkie poziomy","INFO","WARN","ERROR");level.getSelectionModel().selectFirst();
-        TextField user=field("np. 12"),auction=field("Identyfikator UUID"),from=field("np. 2026-11-10T12:00:00Z"),to=field("Opcjonalnie");
-        user.setPrefColumnCount(7);auction.setPrefColumnCount(14);from.setPrefColumnCount(18);to.setPrefColumnCount(12);
-        var table=DataTables.<JsonNode>table("logTable","Brak zdarzeń w podanym zakresie.",400);
-        var received=DataTables.column(table,"Otrzymano",174,n->logInstant(n,"receivedAt"));
-        var clientTime=DataTables.column(table,"Czas zdarzenia",174,n->logInstant(n,"clientOccurredAt"));
-        DataTables.format(received,MainController::logDate);
-        DataTables.format(clientTime,MainController::logDate);
-        DataTables.column(table,"Źródło",78,n->n.path("origin").asText());
-        DataTables.column(table,"Poziom",73,n->n.path("level").asText());
-        DataTables.column(table,"Zdarzenie",174,n->n.path("eventType").asText());
-        DataTables.column(table,"Wiadomość",290,n->n.path("message").asText());
-        var page=new AdminTable<>(gateway,"ADMIN_GET_LOGS",table,Function.identity(),
-            Map.of(received,"RECEIVED_AT",clientTime,"CLIENT_OCCURRED_AT"),received,true);
-        Button filter=button("Filtruj",()->{
-            var args=new HashMap<String,Object>();
-            if(origin.getSelectionModel().getSelectedIndex()>0)args.put("origin",origin.getValue());
-            if(level.getSelectionModel().getSelectedIndex()>0)args.put("level",level.getValue());
-            for(var entry:Map.of("userId",user,"auctionId",auction,"from",from,"to",to).entrySet()) {
-                if(!entry.getValue().getText().isBlank())args.put(entry.getKey(),entry.getValue().getText().strip());
+        if (adminLogsView != null) adminLogsView.dispose();
+        adminLogsView = new AdminLogsView(gateway, stage, this::message);
+        adminBody(adminLogsView);
+    }
+
+    private void chatLogs() {
+        generation++;view="admin-chat-logs";
+        if (adminChatLogsView != null) adminChatLogsView.dispose();
+        adminChatLogsView = new AdminChatLogsView(gateway, stage, this::message, this::moderateChatUser);
+        adminBody(adminChatLogsView);
+    }
+
+    private void moderateChatUser(long userId, String login, String displayName, boolean currentlyEnabled,
+                                  String defaultReason, Runnable onCompleted) {
+        TextInputDialog reason = new TextInputDialog(defaultReason == null ? "" : defaultReason);
+        prepareDialog(reason, currentlyEnabled ? "Blokada użytkownika (czat)" : "Odblokowanie użytkownika");
+        reason.setHeaderText(displayName + " (@" + login + ", #" + userId + ")");
+        reason.setContentText("Powód");
+        localizeButtons(reason.getDialogPane(), currentlyEnabled ? "Zablokuj" : "Odblokuj", "Anuluj");
+        reason.showAndWait().ifPresent(text -> {
+            String actionLabel = currentlyEnabled ? "Zablokować konto @" + login + "?" : "Odblokować konto @" + login + "?";
+            if (confirm(actionLabel, text)) {
+                run(null, () -> gateway.request("ADMIN_SET_USER_STATUS", new UserStatus(userId, !currentlyEnabled, text)), result -> {
+                    message(currentlyEnabled
+                        ? "Zablokowano konto @" + login + " i zakończono jego sesję."
+                        : "Odblokowano konto @" + login + ".", false);
+                    if (onCompleted != null) onCompleted.run();
+                });
             }
-            page.search(args);
         });
-        filter.getStyleClass().add("secondary");
-        for(TextField input:List.of(user,auction,from,to)) input.setOnAction(event->filter.fire());
-        FlowPane filters=new FlowPane(10,10,labelled("Źródło",origin),labelled("Poziom",level),
-            labelled("ID użytkownika",user),labelled("ID aukcji",auction),labelled("Od (UTC)",from),labelled("Do (UTC)",to),filter);
-        filters.setRowValignment(VPos.BOTTOM);
-        adminBody(label("Czasy w tabeli są w strefie Europe/Warsaw. W filtrach podaj daty w UTC.","subtitle"),filters,page);
-        page.search(Map.of());
     }
     private <T> void run(Button button,Callable<T> work,Consumer<T> success) { run(button,work,success,()->{}); }
     private <T> void run(Button button,Callable<T> work,Consumer<T> success,Runnable failure) {
@@ -1432,7 +1945,53 @@ public final class MainController {
         if(button!=null)button.setDisable(true);
         gateway.submit(work,(value,error)->Platform.runLater(()->{if(button!=null)button.setDisable(false);if(startedGeneration!=generation){failure.run();return;}if(error!=null){failure.run();message(error.getMessage()==null?"Nie można wykonać operacji.":error.getMessage(),true);}else success.accept(value);}));
     }
-    private void message(String text,boolean error) { message.setText(text);message.getStyleClass().removeAll("error","success");if(error)message.getStyleClass().add("error"); }
+    private void scheduleDelayedNotice(int stamp, String text) {
+        cancelDelayedNotice();
+        delayedNotice = new PauseTransition(Duration.millis(260));
+        delayedNotice.setOnFinished(e -> {
+            if (stamp == generation) message(text, false);
+        });
+        delayedNotice.play();
+    }
+
+    private void cancelDelayedNotice() {
+        if (delayedNotice != null) {
+            delayedNotice.stop();
+            delayedNotice = null;
+        }
+    }
+
+    private void message(String text,boolean error) {
+        cancelDelayedNotice();
+        if (messageAutoHide != null) {
+            messageAutoHide.stop();
+            messageAutoHide = null;
+        }
+        String safe = text == null ? "" : text;
+        message.setText(safe);
+        message.getStyleClass().removeAll("error","success");
+        if (messageBar != null) messageBar.getStyleClass().removeAll("status-toast-error","status-toast-success");
+        if (error) {
+            message.getStyleClass().add("error");
+            if (messageBar != null) messageBar.getStyleClass().add("status-toast-error");
+        } else if (!safe.isEmpty()) {
+            boolean positive = safe.startsWith("Oferta przyjęta") || safe.startsWith("Przyjęto ofertę")
+                || safe.startsWith("Zapisano") || safe.startsWith("Utworzono") || safe.startsWith("Potwierdzono")
+                || safe.startsWith("Aukcja została opublikowana") || safe.startsWith("Raport zapisany")
+                || safe.startsWith("Skopiowano") || safe.startsWith("Zdjęcie zapisano");
+            if (positive) {
+                message.getStyleClass().add("success");
+                if (messageBar != null) messageBar.getStyleClass().add("status-toast-success");
+            }
+            if (!safe.endsWith("…")) {
+                messageAutoHide = new PauseTransition(Duration.seconds(6));
+                messageAutoHide.setOnFinished(e -> {
+                    if (safe.equals(message.getText())) message("", false);
+                });
+                messageAutoHide.play();
+            }
+        }
+    }
     private static Label label(String text,String style) { Label label=new Label(text);label.getStyleClass().add(style);label.setWrapText(true);return label; }
     private static TextField field(String prompt) { TextField field=new TextField();field.setPromptText(prompt);return field; }
     private static TextField input(String value) { return new TextField(value); }
@@ -1447,7 +2006,9 @@ public final class MainController {
     private void prepareDialog(Dialog<?> dialog,String title) {
         dialog.initOwner(stage);dialog.setTitle(title);
         dialog.getDialogPane().getStylesheets().add(getClass().getResource("/ui/app.css").toExternalForm());
-        if(root!=null&&root.getStyleClass().contains("light-theme")) dialog.getDialogPane().getStyleClass().addAll("app-root","light-theme");
+        boolean light = isLightTheme();
+        if(light) dialog.getDialogPane().getStyleClass().addAll("app-root","light-theme");
+        dialog.addEventHandler(DialogEvent.DIALOG_SHOWN, e -> Platform.runLater(() -> WindowTitleBar.applyByTitle(title, !light)));
     }
     private Dialog<ButtonType> dialog(String title) {
         Dialog<ButtonType> dialog=new Dialog<>();prepareDialog(dialog,title);dialog.setHeaderText(title);return dialog;

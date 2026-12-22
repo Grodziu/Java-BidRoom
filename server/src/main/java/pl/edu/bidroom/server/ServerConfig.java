@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.HashMap;
 import java.io.IOException;
 import pl.edu.bidroom.common.Json;
+import pl.edu.bidroom.common.LanDiscovery;
 
 public record ServerConfig(String profile, String host, int port, String dbUrl, String dbUser, String dbPassword,
                            int poolSize, int maxClients, int maxAuctions, boolean tls, String keyStore, String keyPassword,
@@ -30,7 +31,7 @@ public record ServerConfig(String profile, String host, int port, String dbUrl, 
             try {
                 var values = Json.MAPPER.readTree(Files.readAllBytes(path));
                 if (!values.isObject()) throw new IOException("Invalid configuration structure");
-                values.fields().forEachRemaining(entry -> {
+                values.properties().forEach(entry -> {
                     if (entry.getKey().startsWith("BIDROOM_") && entry.getValue().isTextual()) result.put(entry.getKey(),entry.getValue().asText());
                 });
             } catch (IOException e) {
@@ -43,7 +44,7 @@ public record ServerConfig(String profile, String host, int port, String dbUrl, 
     }
     public void validate() throws UnknownHostException {
         if (!profile.equals("local") && !profile.equals("production")) throw new IllegalArgumentException("Nieznany profil");
-        if ((!profile.equals("local") || !InetAddress.getByName(host).isLoopbackAddress()) && !tls) throw new IllegalArgumentException("Wymagany TLS");
+        if ((!profile.equals("local") || !LanDiscovery.isPrivateOrLocalAddress(InetAddress.getByName(host))) && !tls) throw new IllegalArgumentException("Wymagany TLS");
         if (tls && (keyStore == null || keyPassword == null)) throw new IllegalArgumentException("Brak konfiguracji TLS");
         if (dbPassword == null || dbPassword.isBlank() || hmacSecret == null || hmacSecret.length()<32) throw new IllegalArgumentException("Brak sekretów serwera");
         if (port<0 || port>65535 || poolSize<2 || poolSize>32 || maxClients<1 || maxClients>10000 || maxAuctions<1 || maxAuctions>10000) throw new IllegalArgumentException("Nieprawidłowe limity");

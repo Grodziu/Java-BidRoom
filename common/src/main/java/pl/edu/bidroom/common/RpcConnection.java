@@ -20,12 +20,16 @@ public final class RpcConnection implements AutoCloseable {
     private volatile long writingSince;
     public RpcConnection(String host, int port, boolean tls, Consumer<Wire> events) throws IOException {
         this.events = events;
-        if (!tls && !InetAddress.getByName(host).isLoopbackAddress()) throw new IOException("Połączenie publiczne wymaga TLS");
+        if (!tls && !LanDiscovery.isPrivateOrLocalClientTarget(InetAddress.getByName(host))) throw new IOException("Połączenie publiczne wymaga TLS");
         socket = tls ? SSLSocketFactory.getDefault().createSocket() : new Socket();
         try {
             socket.connect(new InetSocketAddress(host,port),5000); socket.setTcpNoDelay(true);
             if (socket instanceof SSLSocket ssl) {
                 ssl.setSoTimeout(5000);
+                List<String> allowed = Arrays.stream(ssl.getSupportedProtocols())
+                    .filter(p -> "TLSv1.3".equals(p) || "TLSv1.2".equals(p))
+                    .toList();
+                if (!allowed.isEmpty()) ssl.setEnabledProtocols(allowed.toArray(String[]::new));
                 SSLParameters parameters = ssl.getSSLParameters(); parameters.setEndpointIdentificationAlgorithm("HTTPS"); ssl.setSSLParameters(parameters);
                 ssl.startHandshake();
                 try { ((java.security.cert.X509Certificate)ssl.getSession().getPeerCertificates()[0]).checkValidity(); }

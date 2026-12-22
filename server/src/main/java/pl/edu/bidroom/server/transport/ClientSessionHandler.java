@@ -18,7 +18,7 @@ public final class ClientSessionHandler implements Callable<Void>,AutoCloseable 
     private final AtomicBoolean closed=new AtomicBoolean();private final Consumer<ClientSessionHandler> completion;
     private final Consumer<Exception> infrastructureFailure;
     private volatile Future<?> writer;private volatile long writingSince;
-    public volatile Long userId;public volatile String token;public boolean hello;
+    public volatile Long userId;public volatile boolean admin;public volatile String userLogin,userDisplayName;public volatile String token;public boolean hello;
     public final Set<UUID> subscriptions=ConcurrentHashMap.newKeySet();
     public ClientSessionHandler(Socket socket,Dispatcher dispatcher,ExecutorService executor,Semaphore budget,Consumer<ClientSessionHandler> completion,Consumer<Exception> failure) { this(socket,dispatcher,executor,budget,completion,failure,new TaskRegistry()); }
     public ClientSessionHandler(Socket socket,Dispatcher dispatcher,ExecutorService executor,Semaphore budget,Consumer<ClientSessionHandler> completion,Consumer<Exception> failure,TaskRegistry tasks) {
@@ -35,7 +35,15 @@ public final class ClientSessionHandler implements Callable<Void>,AutoCloseable 
                 Wire request=FrameCodec.read(socket,hello?45000:5000);Wire response;
                 try { response=dispatcher.dispatch(this,request); }
                 catch(BusinessException e) { response=Wire.failure(request.requestId(),Instant.now(),e.code(),e.getMessage()); }
-                catch(java.sql.SQLException e) { infrastructureFailure.accept(e);response=Wire.failure(request.requestId(),Instant.now(),"RESULT_UNKNOWN","Baza jest niedostępna. Wynik polecenia zostanie sprawdzony po połączeniu."); }
+                catch(java.sql.SQLException e) {
+                    String state=e.getSQLState();
+                    if(state!=null&&state.startsWith("22")) {
+                        response=Wire.failure(request.requestId(),Instant.now(),"BAD_REQUEST","Nieprawidłowe dane wejściowe.");
+                    } else {
+                        infrastructureFailure.accept(e);
+                        response=Wire.failure(request.requestId(),Instant.now(),"RESULT_UNKNOWN","Baza jest niedostępna. Wynik polecenia zostanie sprawdzony po połączeniu.");
+                    }
+                }
                 catch(Exception e) { response=Wire.failure(request.requestId(),Instant.now(),"INTERNAL_ERROR","Nie można wykonać operacji."); }
                 boolean incompatible=response.error()!=null&&response.error().code().equals("PROTOCOL_UNSUPPORTED");
                 send(response,incompatible);

@@ -9,7 +9,7 @@ dist/
 *.iml
 !*.example.*
 
-# Private state, local evidence and historical report draft (Oliwia completes the report).
+# Private state, secrets and local generated outputs
 *.dump
 *.backup
 *.p12
@@ -20,8 +20,5 @@ server.env
 *.env
 !*.env.example
 output/
-docs/SPRAWOZDANIE.md
-docs/reference/manifest.json
-docs/reference/lectures/
-docs/screenshots/
-docs/screenshots-1.1/
+*.docx
+*.pdf

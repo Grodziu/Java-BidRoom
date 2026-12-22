@@ -112,12 +112,6 @@ final class AdminTable<T> extends VBox {
                 updateNavigation();
                 return;
             }
-            if (result.hasNonNull("asOf")) {
-                // Keep one log time window across pages even while new diagnostics arrive.
-                var pinned = new HashMap<>(filters);
-                pinned.put("to",result.get("asOf").asText());
-                filters = Map.copyOf(pinned);
-            }
             onLoaded.run();
             offset = target;
             hasMore = result.path("hasMore").asBoolean();

@@ -41,6 +41,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     mem_limit: 384m
     restart: unless-stopped
 volumes:

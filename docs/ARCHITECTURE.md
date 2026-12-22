@@ -1,6 +1,6 @@
 # Architektura i współbieżność
 
-Dokument opisuje architekturę zaimplementowaną w wersji 1.0.0 oraz jej zasady. Uzasadnienie mechanizmów względem wykładów znajduje się w [źródłach](REFERENCES.md), a zakres wykonanych prób w [wynikach weryfikacji](VALIDATION_RESULTS.md).
+Dokument opisuje architekturę i model współbieżności zaimplementowany w systemie BidRoom 1.4.0. Schemat wizualny warstw i kanałów komunikacji znajduje się w pliku [architecture.png](architecture.png).
 
 ## 1. Elementy systemu
 
@@ -44,7 +44,7 @@ Podstawą jest `java.util.concurrent`, przede wszystkim `ExecutorService`, `Call
 
 Wykonawca zadań klientów i automatów: `Executors.newVirtualThreadPerTaskExecutor()` w JDK 21. Każde zadanie otrzymuje własny wątek wirtualny, wykonujący się na zarządzanych przez JVM wątkach systemowych. Liczby wątków systemowych i klientów nie muszą być równe. Jest to nowoczesne rozszerzenie modelu wykonawców z wykładu, a nie ręczne zarządzanie `Thread`.
 
-`Runnable` nie jest usuniętym ani przestarzałym interfejsem Javy; wykorzystują go także współczesne API. Wymaganie prowadzącego realizujemy przez architekturę opartą na wykonawcach, `Callable` i synchronizacji z `java.util.concurrent`, bez własnych klas `Thread` i ręcznego uruchamiania wątków. Technicznie wątki wirtualne także są wątkami Javy. W sprawozdaniu należy wyjaśnić to precyzyjnie, bez obietnicy „braku Thread w JVM”.
+`Runnable` nie jest usuniętym ani przestarzałym interfejsem Javy; wykorzystują go także współczesne API (np. `Platform.runLater`). Architektura systemu opiera się na wykonawcach, `Callable` i synchronizacji z `java.util.concurrent`, bez własnych klas `extends Thread` ani ręcznego `new Thread(...).start()` / `wait/notify`.
 
 Limit połączeń i opublikowanych niezakończonych aukcji kontroluje konfiguracja oraz `Semaphore`; domyślnie 32 i 16. Szkic nie zajmuje automatu. Nadmiarowy socket jest zamykany przed utworzeniem zadania obsługi; klient pokazuje niedostępność i ponawia połączenie. Publikacja ponad limit zwraca `CAPACITY_REACHED`. Przydział jest zwalniany także przy błędzie. Zwiększenie limitów nie wymaga zmiany klas domenowych.
 
@@ -72,7 +72,7 @@ Stała kolejność zasobów: **blokada konkretnej aukcji → połączenie z puli
 
 1. Uwierzytelnij sesję, zweryfikuj format i `requestId`, pobierz kanoniczny kontekst aukcji i jego blokadę.
 2. W transakcji sprawdź aktywność konta z blokadą `FOR SHARE`. `CommandService` uzyskuje transakcyjną blokadę doradczą polecenia i odczytuje zapisany wynik. Zgodne powtórzenie wraca przed walidacją biznesową, także po końcu aukcji. Dla nowego polecenia pobierz aukcję przez `SELECT ... FOR UPDATE`.
-3. Sprawdź aktualne uprawnienia, stan i świeże `now`, odczytane po uzyskaniu blokady wiersza. Zastosuj reguły z [wymagań](REQUIREMENTS.md), w tym zakaz własnej aukcji, minimalną kwotę i dokładny termin.
+3. Sprawdź aktualne uprawnienia, stan i świeże `now`, odczytane po uzyskaniu blokady wiersza. Zastosuj reguły domenowe (`BidPolicy`), w tym zakaz licytacji własnej aukcji, minimalną kwotę przebicia i dokładny termin zakończenia z regułą dogrywki `+30 s`.
 4. Wylicz nową cenę, lidera, numer oferty, termin i wersję. Zapisz ofertę, stan aukcji, audyt przyjęcia/przedłużenia oraz wynik polecenia w **jednej transakcji**.
 5. Dopiero po udanym `commit` uaktualnij snapshot w pamięci i obudź automat. Zwolnij zasoby. Wyślij odpowiedź i powiadomienia bez blokowania aukcji zapisem do socketu.
 6. Przy rollback nie publikuj spekulacyjnego stanu. Gdy wynik `commit` jest nieznany wskutek zerwania połączenia z DB, uzgodnij go z tabelą wyników poleceń na świeżym połączeniu. Do tego czasu zwróć stan niepewny/niedostępność, nie kategoryczne „nie zapisano”.

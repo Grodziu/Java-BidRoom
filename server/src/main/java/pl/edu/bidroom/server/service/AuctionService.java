@@ -154,8 +154,10 @@ public final class AuctionService implements AutoCloseable {
         switch(op) {
             case "UPDATE_DRAFT" -> {
                 Draft d=(Draft)input;require(a.status()==Status.DRAFT,"FORBIDDEN","Warunki opublikowanej aukcji są niezmienne.");version(a,d.expectedVersion());validate(d);
+                String cleanTitle=AuthService.text(d.title(),2,120,"Tytuł");
+                String cleanDescription=AuthService.multilineText(d.description(),0,4000,"Opis");
                 Sql.update(c,"UPDATE auction SET title=?,description=?,category=?,starting_price=?,min_increment=?,start_at=?,duration_seconds=?,version=version+1,updated_at=? WHERE id=?",
-                    d.title().strip(),d.description().strip(),d.category(),d.startingPrice(),d.minIncrement(),d.startAt()==null?null:BidPolicy.precise(d.startAt()),d.durationSeconds(),now,id);
+                    cleanTitle,cleanDescription,d.category(),d.startingPrice(),d.minIncrement(),d.startAt()==null?null:BidPolicy.precise(d.startAt()),d.durationSeconds(),now,id);
             }
             case "PUBLISH_AUCTION" -> {
                 Publish p=(Publish)input;require(a.status()==Status.DRAFT,"FORBIDDEN","Można opublikować tylko szkic.");version(a,p.expectedVersion());
@@ -199,11 +201,13 @@ public final class AuctionService implements AutoCloseable {
 
     private Auction createDraft(Connection c,UUID id,User actor,Draft draft,String demoKey,Instant now) throws Exception {
         validate(draft);
+        String cleanTitle=AuthService.text(draft.title(),2,120,"Tytuł");
+        String cleanDescription=AuthService.multilineText(draft.description(),0,4000,"Opis");
         Sql.update(c,"""
             INSERT INTO auction(id,owner_id,title,description,category,status,starting_price,min_increment,
                                 start_at,duration_seconds,created_at,updated_at,demo_product_key)
             VALUES(?,?,?,?,?,'DRAFT',?,?,?,?,?,?,?)
-            """,id,actor.id(),draft.title().strip(),draft.description().strip(),draft.category(),
+            """,id,actor.id(),cleanTitle,cleanDescription,draft.category(),
             draft.startingPrice(),draft.minIncrement(),draft.startAt()==null?null:BidPolicy.precise(draft.startAt()),
             draft.durationSeconds(),now,now,demoKey);
         Auction saved = repository.get(c,id,false);
@@ -229,7 +233,7 @@ public final class AuctionService implements AutoCloseable {
         return published;
     }
     private void validate(Draft d) {
-        AuthService.text(d.title(),2,120,"Tytuł");AuthService.text(d.description(),0,4000,"Opis");
+        AuthService.text(d.title(),2,120,"Tytuł");AuthService.multilineText(d.description(),0,4000,"Opis");
         require(d.category()!=null&&Set.of("ELECTRONICS","BOOKS","ACCESSORIES","OTHER").contains(d.category()),"VALIDATION_ERROR","Nieprawidłowa kategoria.");
         require(d.startingPrice()>0&&d.startingPrice()<=BidPolicy.MAX_AMOUNT&&d.minIncrement()>0&&d.minIncrement()<=BidPolicy.MAX_AMOUNT,"VALIDATION_ERROR","Cena i przebicie: 1–1 000 000 000 000 pkt.");
         require(d.durationSeconds()>=60&&d.durationSeconds()<=604800,"VALIDATION_ERROR","Czas trwania: od minuty do 7 dni.");

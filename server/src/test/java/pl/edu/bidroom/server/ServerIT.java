@@ -34,7 +34,7 @@ class ServerIT {
             db.transaction(c->{
                 Sql.update(c,"DROP TRIGGER IF EXISTS bidroom_test_failure ON auction_event");
                 // Delete in foreign-key order to avoid rewriting table and index files at each setup.
-                for(String table:List.of("auction_win_ack","auction_photo","auction_report","diagnostic_log","security_audit",
+                for(String table:List.of("chat_message","auction_win_ack","auction_photo","auction_report","diagnostic_log","security_audit",
                     "command_result","auction_event","bid","auction","app_user")) Sql.update(c,"DELETE FROM "+table);
                 return null;
             });
@@ -539,6 +539,234 @@ class ServerIT {
         other.request("SESSION_RESUME",Map.of("token",token)).checked();first.request("LOGOUT",Map.of()).checked();assertEquals("SESSION_EXPIRED",other.request("LIST_AUCTIONS",Map.of()).error().code());
         token=first.request("LOGIN",new Credentials("bidder",password)).checked().path("token").asText();advance(1801);
         assertEquals("SESSION_EXPIRED",other.request("SESSION_RESUME",Map.of("token",token)).error().code());
+    }
+
+    @Test void globalAndAuctionChatPersistAndBroadcastWithEmojis() throws Exception {
+        RpcConnection alice=user("chat_alice");
+        BlockingQueue<Wire> bobEvents=new LinkedBlockingQueue<>();
+        RpcConnection bob=new RpcConnection("127.0.0.1",server.port(),false,bobEvents::add);sockets.add(bob);
+        bob.request("HELLO",Map.of()).checked();
+        bob.request("REGISTER",new Registration("chat_bob","Bob Czat",password)).checked();
+        bob.request("LOGIN",new Credentials("chat_bob",password)).checked();
+
+        assertEquals("VALIDATION_ERROR",alice.request("SEND_CHAT",Map.of("body","   ")).error().code());
+
+        String globalText="Cześć wszystkim! 🔥🎉";
+        ChatMessage sentGlobal=Json.read(alice.request("SEND_CHAT",Map.of("body",globalText)).checked(),ChatMessage.class);
+        assertNull(sentGlobal.auctionId());
+        assertEquals(globalText,sentGlobal.body());
+
+        Wire globalPush=null;
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while(globalPush==null&&System.nanoTime()<deadline) {
+            Wire ev=bobEvents.poll(200,TimeUnit.MILLISECONDS);
+            if(ev!=null&&"CHAT_MESSAGE".equals(ev.eventType())&&ev.payload().path("auctionId").isNull()) globalPush=ev;
+        }
+        assertNotNull(globalPush,"Zalogowany użytkownik powinien otrzymać globalną wiadomość czatu");
+        assertEquals(globalText,globalPush.payload().path("body").asText());
+
+        var globalHistory=bob.request("GET_CHAT",Map.of("limit",50)).checked().path("items");
+        assertEquals(1,globalHistory.size());
+        assertEquals(globalText,globalHistory.get(0).path("body").asText());
+
+        Auction hiddenDraft=draft(alice);
+        assertEquals("NOT_FOUND",bob.request("SEND_CHAT",Map.of("auctionId",hiddenDraft.auctionId(),"body","Hej")).error().code());
+        assertEquals("NOT_FOUND",bob.request("GET_CHAT",Map.of("auctionId",hiddenDraft.auctionId())).error().code());
+
+        Auction live=published(alice);
+        bob.request("SUBSCRIBE_AUCTION",Map.of("auctionId",live.auctionId())).checked();
+
+        String auctionText="Zapraszam do licytacji 💰⚡";
+        ChatMessage sentAuction=Json.read(alice.request("SEND_CHAT",Map.of("auctionId",live.auctionId(),"body",auctionText)).checked(),ChatMessage.class);
+        assertEquals(live.auctionId(),sentAuction.auctionId());
+        assertEquals(auctionText,sentAuction.body());
+
+        Wire auctionPush=null;
+        long auctionDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while(auctionPush==null&&System.nanoTime()<auctionDeadline) {
+            Wire ev=bobEvents.poll(200,TimeUnit.MILLISECONDS);
+            if(ev!=null&&"CHAT_MESSAGE".equals(ev.eventType())&&live.auctionId().toString().equals(ev.payload().path("auctionId").asText())) auctionPush=ev;
+        }
+        assertNotNull(auctionPush,"Obserwator aukcji powinien otrzymać wiadomość z czatu aukcji");
+        assertEquals(auctionText,auctionPush.payload().path("body").asText());
+
+        var auctionHistory=bob.request("GET_CHAT",Map.of("auctionId",live.auctionId(),"limit",50)).checked().path("items");
+        assertEquals(1,auctionHistory.size());
+        assertEquals(auctionText,auctionHistory.get(0).path("body").asText());
+        assertEquals(1,bob.request("GET_CHAT",Map.of("limit",50)).checked().path("items").size());
+
+        BlockingQueue<Wire> charlieEvents=new LinkedBlockingQueue<>();
+        RpcConnection charlie=new RpcConnection("127.0.0.1",server.port(),false,charlieEvents::add);sockets.add(charlie);
+        charlie.request("HELLO",Map.of()).checked();
+        charlie.request("REGISTER",new Registration("chat_charlie","Charlie Obserwator",password)).checked();
+        charlie.request("LOGIN",new Credentials("chat_charlie",password)).checked();
+
+        var peers=alice.request("LIST_CHAT_PEERS",Map.of()).checked().path("items");
+        List<ChatPeer> peerList=new ArrayList<>();
+        for(JsonNode n:peers) peerList.add(Json.read(n,ChatPeer.class));
+        assertTrue(peerList.stream().noneMatch(p->"chat_alice".equals(p.login())),"Lista rozmówców nie powinna zawierać samego siebie");
+        ChatPeer bobPeer=peerList.stream().filter(p->"chat_bob".equals(p.login())).findFirst().orElseThrow();
+        assertTrue(bobPeer.online(),"Zalogowany Bob powinien być widoczny jako online");
+
+        Long aliceId=Json.read(bob.request("LIST_CHAT_PEERS",Map.of()).checked().path("items").valueStream()
+            .filter(n->"chat_alice".equals(n.path("login").asText())).findFirst().orElseThrow(),ChatPeer.class).id();
+        assertEquals("VALIDATION_ERROR",alice.request("SEND_CHAT",Map.of("recipientId",aliceId,"body","Do siebie")).error().code());
+        assertEquals("BAD_REQUEST",alice.request("SEND_CHAT",Map.of("auctionId",live.auctionId(),"recipientId",bobPeer.id(),"body","Konflikt")).error().code());
+
+        String dmText="Hej Bob prywatnie! 💬💖";
+        ChatMessage sentDm=Json.read(alice.request("SEND_CHAT",Map.of("recipientId",bobPeer.id(),"body",dmText)).checked(),ChatMessage.class);
+        assertNull(sentDm.auctionId());
+        assertEquals(bobPeer.id(),sentDm.recipientId());
+        assertEquals(dmText,sentDm.body());
+
+        Wire bobDmPush=null;
+        long dmDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while(bobDmPush==null&&System.nanoTime()<dmDeadline) {
+            Wire ev=bobEvents.poll(200,TimeUnit.MILLISECONDS);
+            if(ev!=null&&"CHAT_MESSAGE".equals(ev.eventType())&&bobPeer.id().equals(ev.payload().path("recipientId").asLong())) bobDmPush=ev;
+        }
+        assertNotNull(bobDmPush,"Odbiorca powinien otrzymać prywatną wiadomość w czasie rzeczywistym");
+        assertEquals(dmText,bobDmPush.payload().path("body").asText());
+        assertNull(charlieEvents.poll(350,TimeUnit.MILLISECONDS),"Osoba trzecia nie może otrzymać cudzej wiadomości prywatnej");
+
+        var dmHistoryBob=bob.request("GET_CHAT",Map.of("peerId",aliceId,"limit",50)).checked().path("items");
+        assertEquals(1,dmHistoryBob.size());
+        assertEquals(dmText,dmHistoryBob.get(0).path("body").asText());
+        assertEquals(0,charlie.request("GET_CHAT",Map.of("peerId",aliceId,"limit",50)).checked().path("items").size());
+        assertEquals(1,bob.request("GET_CHAT",Map.of("limit",50)).checked().path("items").size());
+
+        assertEquals("FORBIDDEN",bob.request("ADMIN_GET_CHAT_LOGS",Map.of()).error().code());
+        BlockingQueue<Wire> adminChatEvents=new LinkedBlockingQueue<>();
+        RpcConnection admin=new RpcConnection("127.0.0.1",server.port(),false,adminChatEvents::add);sockets.add(admin);
+        admin.request("HELLO",Map.of()).checked();
+        admin.request("LOGIN",new Credentials("admin_test",password)).checked();
+        adminChatEvents.clear();
+
+        alice.request("SEND_CHAT",Map.of("body","Wiadomość do moderacji")).checked();
+        boolean gotChatLogPush=false;
+        long chatPushDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while(!gotChatLogPush&&System.nanoTime()<chatPushDeadline) {
+            Wire ev=adminChatEvents.poll(200,TimeUnit.MILLISECONDS);
+            if(ev!=null&&"ADMIN_CHAT_LOG_UPDATED".equals(ev.eventType())) gotChatLogPush=true;
+        }
+        assertTrue(gotChatLogPush,"Administrator powinien otrzymać ADMIN_CHAT_LOG_UPDATED na żywo");
+
+        var allChatLogs=admin.request("ADMIN_GET_CHAT_LOGS",Map.of("pageSize",20)).checked().path("items");
+        assertEquals(4,allChatLogs.size());
+        var directLogs=admin.request("ADMIN_GET_CHAT_LOGS",Map.of("scope","DIRECT","query","prywatnie")).checked().path("items");
+        assertEquals(1,directLogs.size());
+        assertEquals("chat_alice",directLogs.get(0).path("senderLogin").asText());
+        assertTrue(directLogs.get(0).path("senderEnabled").asBoolean());
+
+        admin.request("ADMIN_SET_USER_STATUS",new UserStatus(aliceId,false,"Spam na czacie")).checked();
+        var afterBan=admin.request("ADMIN_GET_CHAT_LOGS",Map.of("user","chat_alice","pageSize",5)).checked().path("items");
+        assertFalse(afterBan.get(0).path("senderEnabled").asBoolean(),"Logi czatu powinny pokazywać zablokowany status nadawcy");
+    }
+
+    @Test void adminLogsEnrichUserContextSupportSearchAndPushLiveUpdates() throws Exception {
+        BlockingQueue<Wire> adminEvents=new LinkedBlockingQueue<>();
+        RpcConnection admin=new RpcConnection("127.0.0.1",server.port(),false,adminEvents::add);sockets.add(admin);
+        admin.request("HELLO",Map.of()).checked();
+        admin.request("LOGIN",new Credentials("admin_test",password)).checked();
+        adminEvents.clear();
+
+        RpcConnection bad=connect();
+        assertEquals("INVALID_CREDENTIALS",bad.request("LOGIN",new Credentials("nieistniejacy_user","zlehaslo123456")).error().code());
+        RpcConnection marcin=user("log_marcin");
+        Auction a=published(marcin);
+        assertNotNull(a.auctionId());
+
+        boolean gotPush=false;
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(4);
+        while(!gotPush&&System.nanoTime()<deadline) {
+            Wire ev=adminEvents.poll(200,TimeUnit.MILLISECONDS);
+            if(ev!=null&&"ADMIN_LOG_UPDATED".equals(ev.eventType())) gotPush=true;
+        }
+        assertTrue(gotPush,"Administrator powinien otrzymać zdarzenie ADMIN_LOG_UPDATED w czasie rzeczywistym");
+
+        eventually(()->{
+            try {
+                var byUser=admin.request("ADMIN_GET_LOGS",Map.of("userId","log_marcin","pageSize",20)).checked().path("items");
+                boolean hasLogin=byUser.valueStream().anyMatch(n->"LOGIN".equals(n.path("eventType").asText())
+                    &&"log_marcin".equals(n.path("userLogin").asText())
+                    &&n.path("message").asText().contains("@log_marcin"));
+                boolean hasPublish=byUser.valueStream().anyMatch(n->"AUCTION_PUBLISHED".equals(n.path("eventType").asText())
+                    &&n.path("auctionNumber").asLong()==a.auctionNumber());
+                var failed=admin.request("ADMIN_GET_LOGS",Map.of("level","WARN","query","nieistniejacy_user","pageSize",10)).checked().path("items");
+                boolean hasFailed=failed.valueStream().anyMatch(n->"LOGIN_FAILED".equals(n.path("eventType").asText()));
+                return hasLogin&&hasPublish&&hasFailed;
+            } catch(Exception e) { return false; }
+        });
+    }
+
+    @Test void securityHardeningBlocksNulDosControlCharsLikeWildcardsSlotAbuseAndDemoDms() throws Exception {
+        // 1. NUL byte in unauthenticated or authenticated payloads must be rejected cleanly without fail-stopping the server.
+        RpcConnection anon=connect();
+        assertEquals("BAD_REQUEST",anon.request("REGISTER",new Registration("nul_user","Bad\u0000Name",password)).error().code());
+        assertEquals("BAD_REQUEST",anon.request("LOGIN",new Credentials("nul\u0000login",password)).error().code());
+        assertTrue(server.isHealthy(),"NUL byte in request must never trigger server fail-stop");
+
+        RpcConnection owner=user("sec_owner"),admin=connect();
+        admin.request("LOGIN",new Credentials("admin_test",password)).checked();
+        assertEquals("BAD_REQUEST",owner.request("LIST_AUCTIONS",Map.of("view","active","query","a\u0000b")).error().code());
+        assertEquals("BAD_REQUEST",owner.request("SEND_CHAT",Map.of("body","hej\u0000swiecie")).error().code());
+        assertTrue(server.isHealthy());
+
+        // 2. Single-line control chars / ANSI / Unicode Bidi overrides rejected; chat sanitizes them cleanly.
+        assertEquals("VALIDATION_ERROR",anon.request("REGISTER",new Registration("ctrl_user","Line1\nLine2",password)).error().code());
+        assertEquals("VALIDATION_ERROR",anon.request("REGISTER",new Registration("bidi_user","Safe\u202EAdmin",password)).error().code());
+        assertEquals("VALIDATION_ERROR",owner.request("CREATE_DRAFT",new Draft(null,0,"Tytuł\u001B[31m","Opis","OTHER",100,10,null,90)).error().code());
+
+        ChatMessage cleaned=Json.read(owner.request("SEND_CHAT",Map.of("body","Cześć\u001B\u202E 🔥")).checked(),ChatMessage.class);
+        assertEquals("Cześć 🔥",cleaned.body());
+
+        // 3. SQL LIKE wildcards (%) must match literally in catalog and user search.
+        Auction live=published(owner);
+        assertEquals(0,owner.request("LIST_AUCTIONS",Map.of("view","active","query","%")).checked().path("items").size());
+        assertEquals(0,admin.request("ADMIN_LIST_USERS",Map.of("query","%")).checked().path("items").size());
+
+        // 4. Per-user concurrent photo upload cap (max 2) + immediate slot release on PHOTO_FINISH without PHOTO_ABORT.
+        Auction d1=Json.read(owner.request("CREATE_DRAFT",new Draft(null,0,"Foto 1","","OTHER",100,10,null,90)).checked(),Auction.class);
+        Auction d2=Json.read(owner.request("CREATE_DRAFT",new Draft(null,0,"Foto 2","","OTHER",100,10,null,90)).checked(),Auction.class);
+        Auction d3=Json.read(owner.request("CREATE_DRAFT",new Draft(null,0,"Foto 3","","OTHER",100,10,null,90)).checked(),Auction.class);
+        byte[] img=image();String sha=pl.edu.bidroom.server.service.PhotoService.sha(img);
+        String up1=owner.request("PHOTO_BEGIN",Map.of("auctionId",d1.auctionId(),"expectedVersion",d1.version(),"bytes",img.length,"sha256",sha)).checked().path("uploadId").asText();
+        String up2=owner.request("PHOTO_BEGIN",Map.of("auctionId",d2.auctionId(),"expectedVersion",d2.version(),"bytes",img.length,"sha256",sha)).checked().path("uploadId").asText();
+        assertEquals("CAPACITY_REACHED",owner.request("PHOTO_BEGIN",Map.of("auctionId",d3.auctionId(),"expectedVersion",d3.version(),"bytes",img.length,"sha256",sha)).error().code());
+        owner.request("PHOTO_CHUNK",Map.of("uploadId",up1,"offset",0,"base64",Base64.getEncoder().encodeToString(img))).checked();
+        owner.request("PHOTO_FINISH",Map.of("uploadId",up1)).checked(); // Without calling PHOTO_ABORT!
+        String up3=owner.request("PHOTO_BEGIN",Map.of("auctionId",d3.auctionId(),"expectedVersion",d3.version(),"bytes",img.length,"sha256",sha)).checked().path("uploadId").asText();
+        owner.request("PHOTO_ABORT",Map.of("uploadId",up2)).checked();
+        owner.request("PHOTO_ABORT",Map.of("uploadId",up3)).checked();
+
+        // 5. System demo_seller account is hidden from chat peers and rejects DMs.
+        Long botId=Json.read(admin.request("ADMIN_CREATE_USER",new NewUser("bot_demo","Bot Systemowy",password,"USER")).checked(),User.class).id();
+        server.database().transaction(c->{
+            Sql.update(c,"UPDATE app_user SET demo_seller=true WHERE id=?",botId);
+            return null;
+        });
+        var peers=owner.request("LIST_CHAT_PEERS",Map.of()).checked().path("items");
+        assertTrue(peers.valueStream().noneMatch(n->"bot_demo".equals(n.path("login").asText())));
+        assertEquals("FORBIDDEN",owner.request("SEND_CHAT",Map.of("recipientId",botId,"body","Hej bot")).error().code());
+        assertEquals("FORBIDDEN",owner.request("GET_CHAT",Map.of("peerId",botId)).error().code());
+
+        // 6. LOG_BATCH rejects invalid eventType and rate-limits flooding.
+        var badEntry=new DurableLog.Entry(UUID.randomUUID(),UUID.randomUUID(),clock.instant(),"INFO","BAD TYPE!",live.auctionId(),null,"ok");
+        assertEquals("BAD_REQUEST",owner.request("LOG_BATCH",Map.of("entries",List.of(badEntry))).error().code());
+        List<DurableLog.Entry> fifty=new ArrayList<>();
+        for(int i=0;i<50;i++) fifty.add(new DurableLog.Entry(UUID.randomUUID(),UUID.randomUUID(),clock.instant(),"INFO","FLOOD_TEST",null,null,"msg "+i));
+        for(int b=0;b<2;b++) owner.request("LOG_BATCH",Map.of("entries",fifty)).checked();
+        assertEquals("RATE_LIMITED",owner.request("LOG_BATCH",Map.of("entries",fifty)).error().code());
+
+        // 7. SESSION_RESUME is rate-limited against brute-force token probing.
+        RpcConnection probe=connect();
+        boolean limited=false;
+        for(int i=0;i<65;i++) {
+            Wire res=probe.request("SESSION_RESUME",Map.of("token","invalid-token-"+i));
+            assertFalse(res.ok());
+            if("RATE_LIMITED".equals(res.error().code())) { limited=true;break; }
+        }
+        assertTrue(limited,"SESSION_RESUME musi podlegać ograniczeniu liczby prób (RateLimiter)");
     }
 }
 

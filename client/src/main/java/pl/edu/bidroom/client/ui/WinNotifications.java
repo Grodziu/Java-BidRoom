@@ -1,5 +1,6 @@
 package pl.edu.bidroom.client.ui;
 
+import javafx.animation.FadeTransition;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -9,6 +10,7 @@ import javafx.scene.control.Label;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.util.Duration;
 import pl.edu.bidroom.client.ClientGateway;
 import pl.edu.bidroom.common.Models.User;
 import pl.edu.bidroom.common.Models.WinNotice;
@@ -22,21 +24,17 @@ final class WinNotifications {
     private final StackPane host;
     private final ClientGateway gateway;
     private final Consumer<UUID> openAuction;
-    private final Runnable onWinShown;
+    private final Consumer<UUID> onWinShown;
     private Long account;
     private VBox popup;
     private boolean loading;
     private long nextCheck;
 
-    WinNotifications(StackPane host,ClientGateway gateway,Consumer<UUID> openAuction) {
-        this(host, gateway, openAuction, () -> {});
-    }
-
-    WinNotifications(StackPane host,ClientGateway gateway,Consumer<UUID> openAuction,Runnable onWinShown) {
+    WinNotifications(StackPane host,ClientGateway gateway,Consumer<UUID> openAuction,Consumer<UUID> onWinShown) {
         this.host = host;
         this.gateway = gateway;
         this.openAuction = openAuction;
-        this.onWinShown = onWinShown;
+        this.onWinShown = onWinShown == null ? id -> {} : onWinShown;
     }
 
     void tick(User user) {
@@ -60,7 +58,7 @@ final class WinNotifications {
     }
 
     private void show(WinNotice notice,Long expected) {
-        onWinShown.run();
+        onWinShown.accept(notice.auctionId());
         Label title = new Label("Wygrana aukcja!");
         title.getStyleClass().add("win-title");
         Label result = new Label(notice.title()+"\nAukcja #"+notice.auctionNumber()+" · "+MainController.points(notice.amount()));
@@ -86,7 +84,12 @@ final class WinNotifications {
         popup.setAccessibleText(title.getText()+" "+result.getText());
         StackPane.setAlignment(popup,Pos.BOTTOM_RIGHT);
         StackPane.setMargin(popup,new Insets(16,23,20,16));
+        popup.setOpacity(0.0);
         host.getChildren().add(popup);
+        FadeTransition fadeIn = new FadeTransition(Duration.millis(160), popup);
+        fadeIn.setFromValue(0.0);
+        fadeIn.setToValue(1.0);
+        fadeIn.play();
 
         Consumer<Boolean> acknowledge = navigate -> {
             open.setDisable(true);

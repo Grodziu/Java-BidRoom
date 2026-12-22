@@ -22,7 +22,10 @@ public final class CommandService {
         String digest=digest(operation,normalized);
         var stored=Sql.one(c,"SELECT operation,input_digest,result::text FROM command_result WHERE user_id=? AND request_id=?",r -> new String[]{r.getString(1),r.getString(2),r.getString(3)},user.id(),request);
         if(stored!=null) {
-            BusinessException.require(stored[0].equals(operation)&&stored[1].equals(digest),"REQUEST_ID_CONFLICT","Ten identyfikator dotyczy innego polecenia.");
+            boolean digestOk = java.security.MessageDigest.isEqual(
+                stored[1].getBytes(StandardCharsets.UTF_8),
+                digest.getBytes(StandardCharsets.UTF_8));
+            BusinessException.require(stored[0].equals(operation)&&digestOk,"REQUEST_ID_CONFLICT","Ten identyfikator dotyczy innego polecenia.");
             return new Outcome(Json.MAPPER.readValue(stored[2],Wire.class),true);
         }
         Savepoint save=c.setSavepoint();Wire response;

@@ -25,7 +25,7 @@ public final class ReportService implements AutoCloseable {
     private final ReentrantLock generation=new ReentrantLock();private volatile boolean closed;private boolean indexDirty=true;private final LogService logs;
     private final UUID instance=UUID.randomUUID();
     public ReportService(Database db,AuctionRepository repository,Path root,Clock clock,LogService logs,TaskRegistry tasks) throws IOException {
-        this.db=db;this.repository=repository;this.clock=clock;this.logs=logs;directory=root.resolve("reports");Files.createDirectories(directory);
+        this.db=db;this.repository=repository;this.clock=clock;this.logs=logs;directory=root.resolve("reports").toAbsolutePath().normalize();Files.createDirectories(directory);
         try(var files=Files.newDirectoryStream(directory,"*.part")) { for(Path p:files)Files.deleteIfExists(p); }
         executor.submit(tasks.track("REPORTS","automatyczne raporty",this::generatePending));
     }
@@ -36,7 +36,7 @@ public final class ReportService implements AutoCloseable {
                 if(!checked) {
                     var known=db.read(c->Sql.list(c,"SELECT auction_id,filename,sha256 FROM auction_report",r->new String[]{r.getString(1),r.getString(2),r.getString(3)}));
                     for(var row:known) {
-                        if(closed)return null;Path file=directory.resolve(row[1]);
+                        if(closed)return null;Path file=safeFile(row[1]);
                         if(!Files.isRegularFile(file)||!checksum(file).equals(row[2]))ensure(UUID.fromString(row[0]),true);
                     }
                     checked=true;
@@ -60,12 +60,12 @@ public final class ReportService implements AutoCloseable {
         generation.lockInterruptibly();
         try {
             Report previous=db.read(c->stored(c,id));
-            if(!repair&&previous!=null&&Files.isRegularFile(directory.resolve(previous.filename())))return previous;
+            if(!repair&&previous!=null&&Files.isRegularFile(safeFile(previous.filename())))return previous;
             Auction auction=db.read(c->repository.get(c,id,false));require(auction.status().terminal(),"FORBIDDEN","Raport powstaje po zakończeniu aukcji.");
             String slug=Normalizer.normalize(auction.title().replace('ł','l').replace('Ł','L'),Normalizer.Form.NFD).replaceAll("\\p{M}","").toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+","-").replaceAll("^-|-$","");
             if(slug.length()>60)slug=slug.substring(0,60);if(slug.isBlank())slug="wynik";
             String filename="aukcja-"+auction.auctionNumber()+"-"+slug+".txt";
-            Path target=directory.resolve(filename),temporary=directory.resolve(filename+".part");Instant generated=clock.instant();
+            Path target=safeFile(filename),temporary=safeFile(filename+".part");Instant generated=clock.instant();
             try {
                 db.transaction(c->{
                     c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setReadOnly(true);
@@ -86,18 +86,18 @@ public final class ReportService implements AutoCloseable {
     }
     private void writeReport(Connection c,Auction a,Path file,Instant generated) throws Exception {
         try(BufferedWriter w=Files.newBufferedWriter(file)) {
-            w.write("BIDROOM — WYNIK AUKCJI #"+a.auctionNumber()+"\nTytuł: "+a.title()+"\nIdentyfikator techniczny: "+a.auctionId()+"\nWystawiający: "+a.ownerName()+" (#"+a.ownerId()+")\nStan: "+a.status()+"\nPoczątek (UTC): "+a.startAt()+"\nPierwotny koniec: "+a.initialEndAt()+"\nKońcowy termin: "+a.endAt()+"\nWygenerowano automatycznie (UTC): "+generated+"\n\nOFERTY\n");
+            w.write("BIDROOM — WYNIK AUKCJI #"+a.auctionNumber()+"\nTytuł: "+AuthService.sanitizeSingleLine(a.title(),120)+"\nIdentyfikator techniczny: "+a.auctionId()+"\nWystawiający: "+AuthService.sanitizeSingleLine(a.ownerName(),80)+" (#"+a.ownerId()+")\nStan: "+a.status()+"\nPoczątek (UTC): "+a.startAt()+"\nPierwotny koniec: "+a.initialEndAt()+"\nKońcowy termin: "+a.endAt()+"\nWygenerowano automatycznie (UTC): "+generated+"\n\nOFERTY\n");
             try(PreparedStatement s=Sql.prepare(c,"SELECT b.*,u.display_name FROM bid b JOIN app_user u ON u.id=b.bidder_id WHERE auction_id=? ORDER BY sequence_no",a.auctionId())) {
-                s.setFetchSize(100);try(ResultSet r=s.executeQuery()) { while(r.next())w.write(r.getLong("sequence_no")+" | "+r.getString("display_name")+" (#"+r.getLong("bidder_id")+") | "+r.getLong("amount")+" pkt | "+Sql.time(r,"accepted_at")+"\n"); }
+                s.setFetchSize(100);try(ResultSet r=s.executeQuery()) { while(r.next())w.write(r.getLong("sequence_no")+" | "+AuthService.sanitizeSingleLine(r.getString("display_name"),80)+" (#"+r.getLong("bidder_id")+") | "+r.getLong("amount")+" pkt | "+Sql.time(r,"accepted_at")+"\n"); }
             }
             w.write("\nPRZEDŁUŻENIA\n");
             try(PreparedStatement s=Sql.prepare(c,"SELECT occurred_at,details::text FROM auction_event WHERE auction_id=? AND event_type='EXTENDED' ORDER BY auction_version",a.auctionId())) {
-                s.setFetchSize(100);try(ResultSet r=s.executeQuery()) { while(r.next())w.write(r.getTimestamp(1).toInstant()+" | "+r.getString(2)+"\n"); }
+                s.setFetchSize(100);try(ResultSet r=s.executeQuery()) { while(r.next())w.write(r.getTimestamp(1).toInstant()+" | "+AuthService.sanitizeSingleLine(r.getString(2),400)+"\n"); }
             }
             w.write("\nWYNIK\n");
-            if(a.status()==Status.CANCELLED)w.write("Anulowano: "+a.cancelReason()+"\nBrak zwycięzcy.\n");
+            if(a.status()==Status.CANCELLED)w.write("Anulowano: "+AuthService.sanitizeSingleLine(a.cancelReason(),500)+"\nBrak zwycięzcy.\n");
             else if(a.leaderId()==null)w.write("Brak ofert i zwycięzcy.\n");
-            else w.write("Zwycięzca: "+a.leaderName()+" (#"+a.leaderId()+")\nCena: "+a.currentPrice()+" pkt\n");
+            else w.write("Zwycięzca: "+AuthService.sanitizeSingleLine(a.leaderName(),80)+" (#"+a.leaderId()+")\nCena: "+a.currentPrice()+" pkt\n");
         }
     }
     private void updateIndex() throws Exception {
@@ -105,7 +105,7 @@ public final class ReportService implements AutoCloseable {
         db.transaction(c->{
             try(BufferedWriter w=Files.newBufferedWriter(temporary);PreparedStatement s=Sql.prepare(c,"SELECT a.auction_number,a.title,r.filename,r.generated_at FROM auction_report r JOIN auction a ON a.id=r.auction_id ORDER BY a.auction_number")) {
                 s.setFetchSize(100);w.write("BIDROOM — REJESTR AUTOMATYCZNYCH RAPORTÓW\nCzasy w UTC. Każda aukcja ma osobny plik z ofertami i wynikiem.\n\n");
-                try(ResultSet r=s.executeQuery()) { while(r.next())w.write("#"+r.getLong(1)+" | "+r.getString(2)+" | "+r.getString(3)+" | "+r.getTimestamp(4).toInstant()+"\n"); }
+                try(ResultSet r=s.executeQuery()) { while(r.next())w.write("#"+r.getLong(1)+" | "+AuthService.sanitizeSingleLine(r.getString(2),120)+" | "+AuthService.sanitizeSingleLine(r.getString(3),120)+" | "+r.getTimestamp(4).toInstant()+"\n"); }
             }return null;
         });
         Files.move(temporary,directory.resolve("raport-ogolny.txt"),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
@@ -118,7 +118,7 @@ public final class ReportService implements AutoCloseable {
         Report report=ensure(auction,false);sweep();require(handleSlots.tryAcquire(),"CAPACITY_REACHED","Limit otwartych pobrań.");
         try { counts.compute(user.id(),(key,count)-> { require(count==null||count<2,"CAPACITY_REACHED","Zakończ poprzednie pobrania.");return count==null?1:count+1; }); }
         catch(RuntimeException e) { handleSlots.release();throw e; }
-        UUID id=UUID.randomUUID();handles.put(id,new Handle(user.id(),directory.resolve(report.filename()),clock.instant().plusSeconds(300),report.bytes(),report.sha256()));
+        UUID id=UUID.randomUUID();handles.put(id,new Handle(user.id(),safeFile(report.filename()),clock.instant().plusSeconds(300),report.bytes(),report.sha256()));
         return Map.of("reportId",id,"bytes",report.bytes(),"sha256",report.sha256(),"filename",report.filename());
     }
     public Object chunk(User user,UUID id,long offset) throws Exception {
@@ -127,6 +127,12 @@ public final class ReportService implements AutoCloseable {
         try(RandomAccessFile f=new RandomAccessFile(h.file().toFile(),"r")) { f.seek(offset);f.readFully(bytes); }
         long next=offset+bytes.length;boolean end=next==h.size();if(end)remove(id,h);
         return Map.of("base64",Base64.getEncoder().encodeToString(bytes),"nextOffset",next,"eof",end);
+    }
+    private Path safeFile(String filename) {
+        require(filename!=null&&!filename.isBlank()&&!filename.contains("/")&&!filename.contains("\\")&&!filename.contains(".."),"BAD_REQUEST","Nieprawidłowa nazwa pliku raportu.");
+        Path resolved=directory.resolve(filename).normalize();
+        require(resolved.startsWith(directory)&&directory.equals(resolved.getParent()),"BAD_REQUEST","Niedozwolona ścieżka pliku raportu.");
+        return resolved;
     }
     public void clear(Long user) { handles.forEach((id,h)-> { if(h.user().equals(user))remove(id,h); }); }
     public void sweep() { handles.forEach((id,h)-> { if(!clock.instant().isBefore(h.expires()))remove(id,h); }); }

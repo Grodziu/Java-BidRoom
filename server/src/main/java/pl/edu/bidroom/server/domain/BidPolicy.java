@@ -3,7 +3,6 @@ package pl.edu.bidroom.server.domain;
 import pl.edu.bidroom.common.Models.*;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
-import java.util.UUID;
 import static pl.edu.bidroom.common.BusinessException.require;
 
 public final class BidPolicy {

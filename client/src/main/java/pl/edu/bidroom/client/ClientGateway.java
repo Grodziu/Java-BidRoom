@@ -22,12 +22,15 @@ public final class ClientGateway implements AutoCloseable {
     private volatile String status="Łączenie z serwerem…";private volatile UUID observed;
     private final AtomicReference<Wire> latestSnapshot=new AtomicReference<>();private final AtomicBoolean catalogDirty=new AtomicBoolean();
     private final AtomicBoolean winDirty = new AtomicBoolean();
+    private final AtomicBoolean adminLogsDirty = new AtomicBoolean();
+    private final AtomicBoolean adminChatLogsDirty = new AtomicBoolean();
     private final AtomicInteger watchers = new AtomicInteger(0);
     private final Set<UUID> arenaSubscriptions = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<UUID, Auction> arenaSnapshots = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Integer> arenaWatchers = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<JsonNode> outbidQueue = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<JsonNode> ownerEndedQueue = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<ChatMessage> chatQueue = new ConcurrentLinkedQueue<>();
     private volatile boolean winNoticesSupported;
     private final AtomicReference<String> notice=new AtomicReference<>();
     private record ServerClock(Instant time,long nano) { }
@@ -79,9 +82,17 @@ public final class ClientGateway implements AutoCloseable {
             }
             case "OUTBID" -> { if(outbidQueue.size()<8)outbidQueue.offer(frame.payload()); }
             case "OWNER_AUCTION_ENDED" -> { if(ownerEndedQueue.size()<8)ownerEndedQueue.offer(frame.payload()); }
+            case "CHAT_MESSAGE" -> {
+                if(chatQueue.size()<128) {
+                    try { chatQueue.offer(Json.read(frame.payload(),ChatMessage.class)); }
+                    catch(Exception ignored) { }
+                }
+            }
             case "CATALOG_INVALIDATED" -> catalogDirty.set(true);
             case "WIN_AVAILABLE" -> winDirty.set(true);
-            case "SESSION_REVOKED" -> { token=null;user=null;arenaSubscriptions.clear();arenaSnapshots.clear();arenaWatchers.clear();notice.set("Sesja została zakończona przez serwer."); }
+            case "ADMIN_LOG_UPDATED" -> adminLogsDirty.set(true);
+            case "ADMIN_CHAT_LOG_UPDATED" -> adminChatLogsDirty.set(true);
+            case "SESSION_REVOKED" -> { token=null;user=null;arenaSubscriptions.clear();arenaSnapshots.clear();arenaWatchers.clear();chatQueue.clear();notice.set("Sesja została zakończona przez serwer."); }
             default -> { }
         }
         clock=new ServerClock(frame.serverTime(),System.nanoTime());
@@ -140,7 +151,11 @@ public final class ClientGateway implements AutoCloseable {
         Wire result=c.request(operation,body);
         if(!Set.of("CREATE_DRAFT","UPDATE_DRAFT","PUBLISH_AUCTION","CANCEL_AUCTION","PLACE_BID","ADMIN_CREATE_USER","ADMIN_SET_USER_STATUS").contains(operation))synchronizeClock(result);
         if(!Boolean.TRUE.equals(result.ok())&&Set.of("SESSION_EXPIRED","ACCOUNT_DISABLED","AUTH_REQUIRED").contains(result.error().code())) { token=null;user=null; }
-        if(!Set.of("PING","LOG_BATCH","GET_BIDS","LIST_AUCTIONS","GET_AUCTION","GET_PHOTO","GET_PHOTO_CHUNK","PHOTO_CHUNK","ADMIN_SERVER_STATS","GET_REPORT_STATUS","GET_WIN_NOTICE","GET_USER_STATS","GET_AUCTION_OUTCOME","ADMIN_GET_AUDIT").contains(operation))logs.append("INFO","COMMAND_RESULT",operation+": "+(Boolean.TRUE.equals(result.ok())?"OK":result.error().code()),null,result.requestId());
+        boolean ok = Boolean.TRUE.equals(result.ok());
+        if (!Set.of("PING","LOG_BATCH","GET_BIDS","LIST_AUCTIONS","GET_AUCTION","GET_PHOTO","GET_PHOTO_CHUNK","PHOTO_CHUNK","ADMIN_SERVER_STATS","GET_REPORT_STATUS","GET_WIN_NOTICE","GET_USER_STATS","GET_AUCTION_OUTCOME","ADMIN_GET_AUDIT","GET_CHAT","SEND_CHAT","LIST_CHAT_PEERS","ADMIN_GET_LOGS","ADMIN_GET_CHAT_LOGS","ADMIN_LIST_USERS").contains(operation)
+            && (!ok || !Set.of("SUBSCRIBE_AUCTION","UNSUBSCRIBE_AUCTION").contains(operation))) {
+            logs.append(ok ? "INFO" : "WARN", "COMMAND_RESULT", operation + ": " + (ok ? "OK" : result.error().code()), null, result.requestId());
+        }
         return result.checked();
     }
     public User login(String login,String password) throws Exception {
@@ -150,7 +165,7 @@ public final class ClientGateway implements AutoCloseable {
     }
     public void register(String login,String display,String password) throws IOException { request("REGISTER",new Registration(login,display,password)); }
     public void logout() throws IOException {
-        authLock.lock();try { try { request("LOGOUT",Map.of()); }finally { token=null;user=null;observed=null;latestSnapshot.set(null);watchers.set(0);arenaSubscriptions.clear();arenaSnapshots.clear();arenaWatchers.clear();outbidQueue.clear();ownerEndedQueue.clear(); } }finally { authLock.unlock(); }
+        authLock.lock();try { try { request("LOGOUT",Map.of()); }finally { token=null;user=null;observed=null;latestSnapshot.set(null);watchers.set(0);arenaSubscriptions.clear();arenaSnapshots.clear();arenaWatchers.clear();outbidQueue.clear();ownerEndedQueue.clear();chatQueue.clear(); } }finally { authLock.unlock(); }
     }
     public Auction subscribe(UUID id) throws IOException {
         if(!arenaSubscriptions.isEmpty()) unsubscribeArenaNow();
@@ -221,8 +236,40 @@ public final class ClientGateway implements AutoCloseable {
     public int watchers() { return watchers.get(); }
     public JsonNode pollOutbid() { return outbidQueue.poll(); }
     public JsonNode pollOwnerEnded() { return ownerEndedQueue.poll(); }
+    public List<ChatMessage> pollChatMessages() {
+        if (chatQueue.isEmpty()) return List.of();
+        List<ChatMessage> drained = new ArrayList<>();
+        ChatMessage next;
+        while ((next = chatQueue.poll()) != null) drained.add(next);
+        return drained;
+    }
+    public List<ChatPeer> loadChatPeers() throws IOException {
+        JsonNode res = request("LIST_CHAT_PEERS", Map.of());
+        List<ChatPeer> items = new ArrayList<>();
+        for (JsonNode n : res.path("items")) items.add(Json.read(n, ChatPeer.class));
+        return items;
+    }
+    public ChatMessage sendChat(UUID auctionId, Long recipientId, String body) throws IOException {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        if (auctionId != null) payload.put("auctionId", auctionId);
+        if (recipientId != null) payload.put("recipientId", recipientId);
+        payload.put("body", body);
+        return Json.read(request("SEND_CHAT", payload), ChatMessage.class);
+    }
+    public List<ChatMessage> loadChat(UUID auctionId, Long peerId, int limit) throws IOException {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        if (auctionId != null) payload.put("auctionId", auctionId);
+        if (peerId != null) payload.put("peerId", peerId);
+        payload.put("limit", limit);
+        JsonNode res = request("GET_CHAT", payload);
+        List<ChatMessage> items = new ArrayList<>();
+        for (JsonNode n : res.path("items")) items.add(Json.read(n, ChatMessage.class));
+        return items;
+    }
     public boolean winNoticesSupported() { return winNoticesSupported; }
     public boolean pollWinDirty() { return winDirty.getAndSet(false); }
+    public boolean pollAdminLogsDirty() { return adminLogsDirty.getAndSet(false); }
+    public boolean pollAdminChatLogsDirty() { return adminChatLogsDirty.getAndSet(false); }
 
     public WinNotice unreadWin(Long expectedUser) throws IOException {
         authLock.lock();
@@ -267,27 +314,46 @@ public final class ClientGateway implements AutoCloseable {
     private void flushLogs() throws IOException {
         var batch=logs.batch();if(batch.isEmpty())return;JsonNode ack=request("LOG_BATCH",Map.of("entries",batch));List<UUID> ids=new ArrayList<>();for(JsonNode id:ack.path("eventIds"))ids.add(UUID.fromString(id.asText()));logs.acknowledge(ids);
     }
+    private static final long MAX_PREVIEW_REPORT_BYTES = 4L * 1024 * 1024;
+    private static final long MAX_FILE_REPORT_BYTES = 16L * 1024 * 1024;
+
     public String exportText(UUID auction) throws Exception {
         JsonNode start=request("EXPORT_REPORT_START",Map.of("auctionId",auction));UUID id=UUID.fromString(start.path("reportId").asText());
-        ByteArrayOutputStream out=new ByteArrayOutputStream();MessageDigest digest=MessageDigest.getInstance("SHA-256");long offset=0;
+        long expectedBytes=start.path("bytes").asLong(-1);
+        if(expectedBytes<0||expectedBytes>MAX_PREVIEW_REPORT_BYTES)throw new IOException("Raport przekracza bezpieczny limit podglądu (4 MB).");
+        ByteArrayOutputStream out=new ByteArrayOutputStream((int)Math.min(expectedBytes,65536));MessageDigest digest=MessageDigest.getInstance("SHA-256");long offset=0;
         while(true) {
-            JsonNode chunk=request("EXPORT_REPORT_CHUNK",Map.of("reportId",id,"offset",offset));byte[] bytes=Base64.getDecoder().decode(chunk.path("base64").asText());out.write(bytes);digest.update(bytes);offset+=bytes.length;
-            if(offset!=chunk.path("nextOffset").asLong())throw new IOException("Niespójny fragment raportu.");if(chunk.path("eof").asBoolean())break;
+            JsonNode chunk=request("EXPORT_REPORT_CHUNK",Map.of("reportId",id,"offset",offset));
+            byte[] bytes=Base64.getDecoder().decode(chunk.path("base64").asText());
+            boolean eof=chunk.path("eof").asBoolean();
+            if((bytes.length==0&&!eof)||bytes.length>16384||offset+bytes.length>expectedBytes)throw new IOException("Nieprawidłowy fragment raportu.");
+            out.write(bytes);digest.update(bytes);offset+=bytes.length;
+            if(offset!=chunk.path("nextOffset").asLong())throw new IOException("Niespójny fragment raportu.");if(eof)break;
         }
-        if(offset!=start.path("bytes").asLong()||!HexFormat.of().formatHex(digest.digest()).equals(start.path("sha256").asText()))throw new IOException("Niepoprawna suma kontrolna raportu.");
+        String computed=HexFormat.of().formatHex(digest.digest());
+        String expectedSha=start.path("sha256").asText("");
+        if(offset!=expectedBytes||!MessageDigest.isEqual(computed.getBytes(java.nio.charset.StandardCharsets.UTF_8),expectedSha.getBytes(java.nio.charset.StandardCharsets.UTF_8)))throw new IOException("Niepoprawna suma kontrolna raportu.");
         return out.toString(java.nio.charset.StandardCharsets.UTF_8);
     }
     public void export(UUID auction,Path destination) throws Exception {
         JsonNode start=request("EXPORT_REPORT_START",Map.of("auctionId",auction));UUID id=UUID.fromString(start.path("reportId").asText());
+        long expectedBytes=start.path("bytes").asLong(-1);
+        if(expectedBytes<0||expectedBytes>MAX_FILE_REPORT_BYTES)throw new IOException("Raport przekracza bezpieczny limit pobrania (16 MB).");
         Path temporary=destination.resolveSibling(destination.getFileName()+"."+UUID.randomUUID()+".part");MessageDigest digest=MessageDigest.getInstance("SHA-256");long offset=0;
         try {
             try(OutputStream out=Files.newOutputStream(temporary,StandardOpenOption.CREATE_NEW)) {
                 while(true) {
-                    JsonNode chunk=request("EXPORT_REPORT_CHUNK",Map.of("reportId",id,"offset",offset));byte[] bytes=Base64.getDecoder().decode(chunk.path("base64").asText());out.write(bytes);digest.update(bytes);offset+=bytes.length;
-                    if(offset!=chunk.path("nextOffset").asLong())throw new IOException("Niespójny fragment raportu.");if(chunk.path("eof").asBoolean())break;
+                    JsonNode chunk=request("EXPORT_REPORT_CHUNK",Map.of("reportId",id,"offset",offset));
+                    byte[] bytes=Base64.getDecoder().decode(chunk.path("base64").asText());
+                    boolean eof=chunk.path("eof").asBoolean();
+                    if((bytes.length==0&&!eof)||bytes.length>16384||offset+bytes.length>expectedBytes)throw new IOException("Nieprawidłowy fragment raportu.");
+                    out.write(bytes);digest.update(bytes);offset+=bytes.length;
+                    if(offset!=chunk.path("nextOffset").asLong())throw new IOException("Niespójny fragment raportu.");if(eof)break;
                 }
             }
-            if(offset!=start.path("bytes").asLong()||!HexFormat.of().formatHex(digest.digest()).equals(start.path("sha256").asText()))throw new IOException("Niepoprawna suma kontrolna raportu.");
+            String computed=HexFormat.of().formatHex(digest.digest());
+            String expectedSha=start.path("sha256").asText("");
+            if(offset!=expectedBytes||!MessageDigest.isEqual(computed.getBytes(java.nio.charset.StandardCharsets.UTF_8),expectedSha.getBytes(java.nio.charset.StandardCharsets.UTF_8)))throw new IOException("Niepoprawna suma kontrolna raportu.");
             Files.move(temporary,destination,StandardCopyOption.REPLACE_EXISTING);
         }finally { Files.deleteIfExists(temporary); }
     }
