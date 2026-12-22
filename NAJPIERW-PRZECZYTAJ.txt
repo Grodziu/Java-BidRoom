@@ -1,6 +1,6 @@
 BIDROOM 1.4.0 — KOLEJNOŚĆ 
 
-1. Sklonuj Grodziu/Java-projects (albo pobierz i rozpakuj ZIP z GitHuba).
+1. Sklonuj Grodziu/Java-BidRoom (albo pobierz i rozpakuj ZIP z GitHuba).
    Jeśli już masz repozytorium lokalnie, wykonaj: git pull. Pliki CMD są w głównym folderze.
    Po pobraniu zmian przebuduj projekt: scripts/build-project.ps1 (albo 0-Przygotuj-projekt.cmd).
 2. Tylko pierwszy raz na danym Windows: 0-Przygotuj-projekt.cmd.

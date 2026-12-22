@@ -59,7 +59,7 @@ Narzędzia uruchomieniowe oraz aktywna baza PostgreSQL są utrzymywane lokalnie 
 
 1. Sklonuj repozytorium:
    ```powershell
-   git clone https://github.com/Grodziu/Java-projects.git
+   git clone https://github.com/Grodziu/Java-BidRoom.git
    ```
    *(Jeśli pobierasz archiwum ZIP z GitHuba: kliknij prawym przyciskiem → **Właściwości → Odblokuj** przed rozpakowaniem.)*
 2. **Jednorazowo** uruchom **`0-Przygotuj-projekt.cmd`** — pobierze przenośne JDK 21, Mavena i PostgreSQL 17, utworzy lokalną bazę z losowymi sekretami i zbuduje wszystkie moduły.
